@@ -19,7 +19,14 @@ Keys registered (roadmap 2.1):
   below the target (a cross-field rule enforced on write).
 - the personal provider config (chat / embedding / search), each with an
   admin-default fallback; ``chat_api_key`` and ``embedding_api_key`` are
-  secrets (masked in every read surface; stored encrypted from task 2.2).
+  secrets (masked in every read surface; stored Fernet-encrypted at rest
+  from task 2.2).
+
+Secret write semantics (task 2.2): in a PUT payload, a secret key's value
+of ``""`` (an empty field) or :data:`MASKED` (the value a GET returned)
+KEEPS the stored key — an empty field must never wipe it;
+:data:`CLEAR_TOKEN` explicitly deletes it; any other value is
+Fernet-encrypted (``settings_key``) before it reaches the table.
 
 Validation here is pure (no DB): :func:`validate_payload` type-checks every
 provided key against its spec and rejects unknown keys, out-of-bounds values,
@@ -40,6 +47,12 @@ SettingSection = Literal["chat", "embeddings", "search", "ingestion", "ui"]
 
 #: The placeholder a set secret's value is replaced with in every read surface.
 MASKED = "***"
+
+#: The explicit clear action for a secret key in a PUT payload: this exact
+#: value deletes the stored key. An empty string or the mask (the value a
+#: GET returned) KEEPS the existing key — an empty field must never wipe it
+#: (task 2.2).
+CLEAR_TOKEN = "__clear__"
 
 #: The section order the settings page renders sections in.
 SECTION_ORDER: tuple[str, ...] = ("chat", "embeddings", "search", "ingestion", "ui")

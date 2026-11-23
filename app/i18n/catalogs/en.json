@@ -40,6 +40,7 @@
   "settings.title": "Settings",
   "settings.read_only_hint": "These values are read-only in this preview. Editing settings arrives in a later release.",
   "settings.not_set": "Not set",
+  "settings.re_enter_required": "This key could not be decrypted (the settings_key may have been lost or rotated). Re-enter it to restore it.",
   "settings.section.chat": "Chat",
   "settings.section.embeddings": "Embeddings",
   "settings.section.search": "Search",

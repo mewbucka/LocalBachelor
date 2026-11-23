@@ -43,10 +43,10 @@ Source of truth: `architecture.md`. Process: `roadmap.md`.
    # secret_key — signs the session cookie + CSRF token
    python -c "import secrets; print(secrets.token_urlsafe(32))"
 
-   # settings_key — Fernet key encrypting stored provider API keys
-   pip install cryptography
-   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
-   ```
+    # settings_key — source of the Fernet key encrypting stored provider
+    # API keys (derived: base64url(SHA-256(settings_key)))
+    python -c "import secrets; print(secrets.token_urlsafe(32))"
+    ```
 
    Semantics, loss consequences, and the rotation procedure:
    [Bootstrap keys](#bootstrap-keys).
@@ -124,25 +124,44 @@ the `dev` extra: `pip install -e ".[dev]"`.
 | Key | Purpose | Generate | Losing it |
 |---|---|---|---|
 | `secret_key` | Signs the auth session cookie and the CSRF token | `python -c "import secrets; print(secrets.token_urlsafe(32))"` | All active sessions are invalidated → users re-login. No data is lost. |
-| `settings_key` | Fernet key encrypting stored provider API keys at rest in the DB | `pip install cryptography` then `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` | Stored provider keys are **unrecoverable** → re-enter them via the Settings UI. Local/keyless deployments are unaffected. |
+| `settings_key` | Source of the Fernet key encrypting stored provider API keys at rest in the DB (derived: base64url of its SHA-256) | `python -c "import secrets; print(secrets.token_urlsafe(32))"` | Stored provider keys are **unrecoverable** → the app degrades to "key not set" (a re-enter prompt, never a crash) and the keys must be re-entered via the Settings UI. Local/keyless deployments are unaffected. |
 
 Storage: the keys live only in `config.yaml` on the host (gitignored).
-Provider keys, when key storage is opted into, are Fernet-encrypted in the
-database. Key storage is optional — local providers are keyless.
-Backup/restore **including `settings_key`** is a Phase 8 gate for public
-deploys.
+Stored provider keys are Fernet-encrypted in the database: each secret
+settings row holds the Fernet token JSON-encoded (the table's uniform
+typed-JSON format), and every read surface masks the value — no read path
+returns the plaintext and no write path stores it. Key storage is optional
+— local providers are keyless. Backup/restore **including `settings_key`**
+is a Phase 8 gate for public deploys.
 
 ### Rotation and re-encryption procedure (settings_key)
 
-Implemented with task 2.2. Until then the procedure is the documented target:
+Implemented (task 2.2). The re-encryption routine is
+`scripts/reencrypt_settings_secrets.py`; run it from the repo root with the
+app venv's python while the app is STOPPED:
 
 1. Back up `config.yaml` (both keys) and the data directory.
-2. Generate a new `settings_key` (Fernet).
-3. Update `config.yaml` with the new key; keep the old key available.
-4. Restart the app, then run the re-encryption routine: it decrypts stored
-   provider keys with the old key and re-encrypts them with the new key.
-5. Verify each provider with its Test button; keep the backup until
-   confirmed.
+2. Generate a new `settings_key` (any high-entropy string, e.g.
+   `python -c "import secrets; print(secrets.token_urlsafe(32))"`), update
+   `config.yaml` with it; keep the old config (the step-1 backup).
+3. Re-encrypt the stored provider keys: decrypt with the old key,
+   re-encrypt with the new one (it also encrypts any pre-2.2 legacy
+   plaintext rows):
+
+   ```sh
+   .venv/bin/python scripts/reencrypt_settings_secrets.py \
+       --config config.yaml --old-config /backup/config.yaml
+   ```
+
+   Keys it cannot decrypt with either key are reported as ORPHANED — they
+   are unrecoverable and must be re-entered via the Settings UI (the
+   script exits 1 in that case).
+4. Start the app and verify each provider with its Test button; keep the
+   backup until confirmed.
+
+The same script without `--old-config` is the one-off migration after
+upgrading to task 2.2: it encrypts any pre-2.2 plaintext rows with the
+current key. It is idempotent — safe to run again.
 
 Rotating `secret_key` needs no re-encryption — it only invalidates active
 sessions.

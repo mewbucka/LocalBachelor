@@ -40,6 +40,7 @@
   "settings.title": "Налаштування",
   "settings.read_only_hint": "У цьому перегляді значення лише для читання. Редагування налаштувань з'явиться у наступному випуску.",
   "settings.not_set": "Не задано",
+  "settings.re_enter_required": "Цей ключ не вдалося розшифрувати (settings_key втрачено або замінено). Введіть його повторно, щоб відновити.",
   "settings.section.chat": "Чат",
   "settings.section.embeddings": "Вбудовування",
   "settings.section.search": "Пошук",

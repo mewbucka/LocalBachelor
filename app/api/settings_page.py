@@ -15,7 +15,7 @@ from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 
-from app.api.settings import _effective_entries
+from app.api.settings import _effective_entries, _secrets
 from app.core.auth import get_current_user
 from app.core.settings_registry import (
     MASKED,
@@ -32,9 +32,16 @@ from app.repositories.users import UserRepository
 router = APIRouter(tags=["settings-page"])
 
 
-def _display_value(spec: SettingSpec, value: object, locale: str) -> str:
+def _display_value(
+    spec: SettingSpec, value: object, locale: str, *, re_enter: bool = False
+) -> str:
     """The human-readable value shown in the row (secret-safe)."""
     if spec.secret:
+        if re_enter:
+            # Stored but undecryptable (settings_key lost/rotated, task
+            # 2.2): the localized re-enter prompt replaces the value —
+            # the ciphertext is never shown.
+            return translate("settings.re_enter_required", locale)
         # ``value`` is already masked (MASKED) or None from ``_effective_entries``.
         return MASKED if value == MASKED else translate("settings.not_set", locale)
     if value is None or value == "":
@@ -59,13 +66,15 @@ def _build_sections(
             entry = entries[key]
             source = str(entry["source"])
             value = entry["value"]
+            re_enter = entry.get("re_enter_required") is True
             rows.append(
                 {
                     "key": key,
                     "label": translate(f"settings.{key}", locale),
-                    "display": _display_value(spec, value, locale),
+                    "display": _display_value(spec, value, locale, re_enter=re_enter),
                     "source": source,
                     "source_label": translate(f"settings.source.{source}", locale),
+                    "re_enter": re_enter,
                 }
             )
         sections.append(
@@ -90,7 +99,7 @@ def settings_page(
             return RedirectResponse("/setup", status_code=303)
         return RedirectResponse("/login", status_code=303)
     locale = request_locale(request)
-    sections = _build_sections(_effective_entries(user, db, mask_secrets=True), locale)
+    sections = _build_sections(_effective_entries(user, db, _secrets(request)), locale)
     templates: Jinja2Templates = request.app.state.templates
     return templates.TemplateResponse(
         request=request,

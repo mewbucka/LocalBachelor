@@ -15,15 +15,16 @@
 # The app REFUSES to start with an empty key.
 secret_key: ""
 
-# Fernet key for encrypting stored provider API keys at rest in the DB
-# settings store. Key storage is OPTIONAL: fully local (keyless) deployments
-# never store provider keys and can leave this as a generated dummy value.
-# REPLACE with a generated value:
-#   pip install cryptography
-#   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
-# Losing it makes stored provider keys UNRECOVERABLE: they must be re-entered
-# through the settings UI. Backing up this key alongside the DB is a Phase 8
-# gate for public deploys.
+# Key from which the Fernet key encrypting stored provider API keys is
+# derived (base64url of the SHA-256 of this value). Key storage is OPTIONAL:
+# fully local (keyless) deployments never store provider keys and can leave
+# this as a generated dummy value.
+# REPLACE with a generated value (any high-entropy string):
+#   python -c "import secrets; print(secrets.token_urlsafe(32))"
+# Losing it makes stored provider keys UNRECOVERABLE: the app degrades to
+# "key not set" (a re-enter prompt, never a crash) and the keys must be
+# re-entered through the settings UI. Backing up this key alongside the DB
+# is a Phase 8 gate for public deploys.
 # The app REFUSES to start with an empty key.
 settings_key: ""
 

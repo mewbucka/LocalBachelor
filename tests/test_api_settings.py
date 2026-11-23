@@ -11,18 +11,35 @@ Task 1.6: a signed-in caller must also send the double-submit
 ``X-CSRF-Token`` header (the ``lb_csrf`` cookie value) or the middleware
 403s; an anonymous caller is rejected by the route's own 401 before any CSRF
 check, so those tests stay header-less.
+
+Task 2.2: secret provider keys are Fernet-encrypted at rest. The extra
+tests below pin the PUT write semantics (a new value encrypts + stores;
+``""`` or the ``***`` mask KEEPs the stored key; the ``__clear__`` token
+deletes it), the masked reads (JSON and page), the re-enter state for a
+token that does not decrypt (lost/rotated ``settings_key``), and the
+rotation script (run in a subprocess against a real temp config + DB).
 """
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
+from app.config import load_settings
 from app.core.csrf import CSRF_COOKIE
+from app.core.secrets import SecretsBox, is_fernet_token
+from app.core.settings_registry import CLEAR_TOKEN
 from app.main import create_app
-from app.models import Base
+from app.models import Base, Setting
 from app.repositories.settings import SettingsRepository
 from app.repositories.users import UserRepository
-from tests.conftest import stamp_alembic_head
+from tests.conftest import stamp_alembic_head, write_config
 
 
 @pytest.fixture()
@@ -81,6 +98,12 @@ def fresh_app(config_file) -> FastAPI:
 def fresh_client(fresh_app):
     with TestClient(fresh_app) as test_client:
         yield test_client
+
+
+@pytest.fixture()
+def box(config_file):
+    """The app's SecretsBox for the fixture config (``settings_key`` ``"b"*48``)."""
+    return SecretsBox(load_settings(config_file).settings_key)
 
 
 # -- auth gate -------------------------------------------------------------------
@@ -233,13 +256,15 @@ def test_get_settings_reflects_own_value(client):
     assert data["theme"] == {"value": "dark", "source": "own"}
 
 
-def test_get_settings_masks_admin_default_secret(client, app):
+def test_get_settings_masks_admin_default_secret(client, app, box):
     # An admin publishes an admin-default API key; a user's read must mask it.
     session = app.state.session_factory()
     try:
         admin = UserRepository(session, None).get_by_username("admin")
         assert admin is not None
-        assert SettingsRepository(session, None, actor=admin).set("chat_api_key", "sk-supersecret")
+        assert SettingsRepository(session, None, actor=admin, secrets=box).set(
+            "chat_api_key", "sk-supersecret"
+        )
         session.commit()
     finally:
         session.close()
@@ -404,13 +429,15 @@ def test_settings_page_renders_in_uk(page_client):
     assert "Налаштування" in html
 
 
-def test_settings_page_masks_secret_value(page_client, page_app):
+def test_settings_page_masks_secret_value(page_client, page_app, box):
     # Publish an admin-default API key; the page must show the mask, not the key.
     session = page_app.state.session_factory()
     try:
         admin = UserRepository(session, None).get_by_username("admin")
         assert admin is not None
-        assert SettingsRepository(session, None, actor=admin).set("chat_api_key", "sk-page-secret")
+        assert SettingsRepository(session, None, actor=admin, secrets=box).set(
+            "chat_api_key", "sk-page-secret"
+        )
         session.commit()
     finally:
         session.close()
@@ -418,3 +445,228 @@ def test_settings_page_masks_secret_value(page_client, page_app):
     html = page_client.get("/settings").text
     assert "sk-page-secret" not in html
     assert "***" in html
+
+
+# -- task 2.2: secret encryption, keep/clear, re-enter state ----------------------
+
+
+def _seed_undecryptable_secret(app, username: str) -> None:
+    """Store a token the app's box cannot decrypt (lost/rotated settings_key)."""
+    lost_box = SecretsBox("a-lost-settings-key")
+    session = app.state.session_factory()
+    try:
+        user = UserRepository(session, None).get_by_username(username)
+        assert user is not None
+        session.add(
+            Setting(
+                owner_id=user.id,
+                key="chat_api_key",
+                value=json.dumps(lost_box.encrypt("sk-lost")),
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+
+def test_put_secret_is_encrypted_at_rest(client, app):
+    client.post("/api/auth/login", json={"username": "alice", "password": "alice-pass"})
+    response = client.put(
+        "/api/settings",
+        json={"chat_api_key": "sk-at-rest"},
+        headers={"X-CSRF-Token": client.cookies[CSRF_COOKIE]},
+    )
+    assert response.status_code == 200
+    assert "sk-at-rest" not in response.text
+    session = app.state.session_factory()
+    try:
+        alice = UserRepository(session, None).get_by_username("alice")
+        assert alice is not None
+        raw = session.scalar(
+            select(Setting.value).where(Setting.owner_id == alice.id, Setting.key == "chat_api_key")
+        )
+        assert raw is not None
+        assert "sk-at-rest" not in raw
+        assert is_fernet_token(json.loads(raw))
+    finally:
+        session.close()
+
+
+def test_get_secret_round_trips_masked(client):
+    # PUT stores the key, GET masks it, and a re-PUT of the mask (a
+    # resubmitted form) KEEPs the stored key.
+    client.post("/api/auth/login", json={"username": "alice", "password": "alice-pass"})
+    token = client.cookies[CSRF_COOKIE]
+    put = client.put(
+        "/api/settings", json={"chat_api_key": "sk-rt"}, headers={"X-CSRF-Token": token}
+    )
+    assert put.status_code == 200
+    assert put.json() == {"chat_api_key": "***"}
+    data = client.get("/api/settings").json()
+    assert data["chat_api_key"] == {"value": "***", "source": "own"}
+    keep = client.put(
+        "/api/settings", json={"chat_api_key": "***"}, headers={"X-CSRF-Token": token}
+    )
+    assert keep.status_code == 200
+    assert keep.json() == {"chat_api_key": "***"}
+    assert client.get("/api/settings").json()["chat_api_key"] == {"value": "***", "source": "own"}
+
+
+def test_put_empty_secret_keeps_stored_key(client, app, box):
+    # An empty field (an untouched form) must never wipe a stored key.
+    client.post("/api/auth/login", json={"username": "alice", "password": "alice-pass"})
+    token = client.cookies[CSRF_COOKIE]
+    client.put(
+        "/api/settings", json={"chat_api_key": "sk-keep-me"}, headers={"X-CSRF-Token": token}
+    )
+    keep = client.put(
+        "/api/settings", json={"chat_api_key": ""}, headers={"X-CSRF-Token": token}
+    )
+    assert keep.status_code == 200
+    assert keep.json() == {"chat_api_key": "***"}
+    assert client.get("/api/settings").json()["chat_api_key"] == {"value": "***", "source": "own"}
+    # The stored token is untouched: it still decrypts to the original key.
+    session = app.state.session_factory()
+    try:
+        alice = UserRepository(session, None).get_by_username("alice")
+        raw = session.scalar(
+            select(Setting.value).where(Setting.owner_id == alice.id, Setting.key == "chat_api_key")
+        )
+        assert box.decrypt(json.loads(raw)) == "sk-keep-me"
+    finally:
+        session.close()
+
+
+def test_put_clear_token_removes_stored_key(client, app):
+    client.post("/api/auth/login", json={"username": "alice", "password": "alice-pass"})
+    token = client.cookies[CSRF_COOKIE]
+    client.put(
+        "/api/settings", json={"chat_api_key": "sk-gone"}, headers={"X-CSRF-Token": token}
+    )
+    clear = client.put(
+        "/api/settings",
+        json={"chat_api_key": CLEAR_TOKEN},
+        headers={"X-CSRF-Token": token},
+    )
+    assert clear.status_code == 200
+    assert clear.json() == {"chat_api_key": None}
+    data = client.get("/api/settings").json()
+    assert data["chat_api_key"] == {"value": None, "source": "code_default"}
+    # The row is gone from the database.
+    session = app.state.session_factory()
+    try:
+        alice = UserRepository(session, None).get_by_username("alice")
+        raw = session.scalar(
+            select(Setting.value).where(Setting.owner_id == alice.id, Setting.key == "chat_api_key")
+        )
+        assert raw is None
+    finally:
+        session.close()
+
+
+def test_get_undecryptable_secret_offers_re_enter_state(client, app):
+    # A token stored under a different settings_key (lost/rotated): the read
+    # degrades to null + re_enter_required — never the ciphertext, no crash.
+    _seed_undecryptable_secret(app, "alice")
+    client.post("/api/auth/login", json={"username": "alice", "password": "alice-pass"})
+    response = client.get("/api/settings")
+    data = response.json()
+    assert data["chat_api_key"] == {"value": None, "source": "own", "re_enter_required": True}
+    assert "sk-lost" not in response.text
+
+
+def test_settings_page_shows_re_enter_prompt(page_client, page_app):
+    _seed_undecryptable_secret(page_app, "alice")
+    page_client.post("/api/auth/login", json={"username": "alice", "password": "alice-pass"})
+    html = page_client.get("/settings").text
+    assert "sk-lost" not in html
+    assert "could not be decrypted" in html
+
+
+def test_put_overwrites_undecryptable_secret(client, app):
+    # After the key is lost, a fresh PUT re-encrypts under the current key:
+    # the row is updated in place and the re-enter state is gone.
+    _seed_undecryptable_secret(app, "alice")
+    client.post("/api/auth/login", json={"username": "alice", "password": "alice-pass"})
+    put = client.put(
+        "/api/settings",
+        json={"chat_api_key": "sk-fresh"},
+        headers={"X-CSRF-Token": client.cookies[CSRF_COOKIE]},
+    )
+    assert put.status_code == 200
+    assert put.json() == {"chat_api_key": "***"}
+    data = client.get("/api/settings").json()
+    assert data["chat_api_key"] == {"value": "***", "source": "own"}
+
+
+def test_rotation_script_reencrypts_stored_key(tmp_path, base_values):
+    # End-to-end rotation: a key stored under the old settings_key is
+    # re-encrypted by the script for the new key, then reads back through
+    # the app with the new config (both configs share the fixture data_dir,
+    # i.e. the same DB file).
+    old_values = dict(base_values)
+    old_values["settings_key"] = "old-settings-key-for-rotation"
+    new_values = dict(base_values)
+    new_values["settings_key"] = "new-settings-key-for-rotation"
+    old_dir = tmp_path / "old"
+    new_dir = tmp_path / "new"
+    old_dir.mkdir()
+    new_dir.mkdir()
+    old_config = write_config(old_dir, old_values)
+    new_config = write_config(new_dir, new_values)
+
+    # Store the key under the OLD key.
+    old_app = create_app(old_config)
+    Base.metadata.create_all(old_app.state.engine)
+    session = old_app.state.session_factory()
+    try:
+        old_box = SecretsBox(old_app.state.settings.settings_key)
+        alice = UserRepository(session, None).create("alice", "alice-pass", role="user")
+        assert SettingsRepository(session, alice.id, actor=alice, secrets=old_box).set(
+            "chat_api_key", "sk-rotated"
+        )
+        session.commit()
+    finally:
+        session.close()
+        old_app.state.engine.dispose()
+
+    # Run the rotation script exactly as an operator would (a subprocess).
+    repo_root = Path(__file__).resolve().parent.parent
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(repo_root)
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(repo_root / "scripts" / "reencrypt_settings_secrets.py"),
+            "--config",
+            str(new_config),
+            "--old-config",
+            str(old_config),
+        ],
+        capture_output=True,
+        text=True,
+        cwd=repo_root,
+        env=env,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "re-encrypted:    1" in result.stdout
+    assert "ORPHANED" not in result.stdout
+
+    # The new config reads the rotated key back.
+    new_app = create_app(new_config)
+    session = new_app.state.session_factory()
+    try:
+        new_box = SecretsBox(new_app.state.settings.settings_key)
+        alice = UserRepository(session, None).get_by_username("alice")
+        assert alice is not None
+        repo = SettingsRepository(session, alice.id, actor=alice, secrets=new_box)
+        assert repo.get("chat_api_key") == "sk-rotated"
+        assert repo.secret_state("chat_api_key") == "stored"
+        raw = session.scalar(
+            select(Setting.value).where(Setting.owner_id == alice.id, Setting.key == "chat_api_key")
+        )
+        assert "sk-rotated" not in raw
+        assert is_fernet_token(json.loads(raw))
+    finally:
+        session.close()
+        new_app.state.engine.dispose()

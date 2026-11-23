@@ -34,6 +34,7 @@ from app.core.csrf import CSRF_FORM_FIELD, CSRF_HEADER, CsrfManager, is_form_enc
 from app.core.errors import CORRELATION_HEADER, correlation_id_for, register_error_handlers
 from app.core.logging import setup_logging
 from app.core.preflight import MIGRATE_CMD, SchemaStatus, run_preflight
+from app.core.secrets import SecretsBox
 from app.core.theme import resolve_theme
 from app.db.engine import create_session_factory, init_engine
 from app.i18n import create_templates, request_locale, resolve_locale, translate
@@ -163,6 +164,11 @@ def create_app(config_path: str | Path = "config.yaml") -> FastAPI:
     # Stateless — no secret_key (the token is an unsigned random value that
     # lives in the client's cookie); the middleware below enforces it.
     app.state.csrf_store = CsrfManager()
+    # Task 2.2: the SecretsBox — Fernet encryption of stored provider keys,
+    # derived from settings_key (architecture §13). settings_key is
+    # mandatory in config.yaml, so the app always has a box: a secret
+    # write can never fall back to plaintext.
+    app.state.secrets = SecretsBox(settings.settings_key)
     # Task 1.3: the shared template env with the i18n globals (_(),
     # i18n_catalog_json(), jinja_locale(), csrf_token()); every HTML route
     # renders through it (architecture §14).
