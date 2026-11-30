@@ -23,6 +23,7 @@ from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
 from app.api.lang import router as lang_router
 from app.api.pages import router as pages_router
+from app.api.projects import router as projects_router
 from app.api.settings import router as settings_router
 from app.api.settings_page import router as settings_page_router
 from app.api.setup import router as setup_router
@@ -356,6 +357,7 @@ def create_app(config_path: str | Path = "config.yaml") -> FastAPI:
     # settings (PUT /api/settings) and theme (POST /theme) endpoints, and
     # the single static stylesheet.
     app.include_router(pages_router)
+    app.include_router(projects_router)
     app.include_router(settings_router)
     app.include_router(theme_router)
     # Task 2.1: the /settings page (read-only settings skeleton over the typed

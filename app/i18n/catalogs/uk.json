@@ -125,5 +125,17 @@
   "admin.reset_password": "Скинути пароль",
   "admin.error.last_admin": "Неможливо деактивувати останнього активного адміністратора",
   "error.schema_degraded_title": "LocalBachelor не готовий",
-  "error.schema_degraded": "Схему бази даних не оновлено. Виконайте `alembic upgrade head` у каталозі проєкту, потім перезапустіть сервер. Див. README → Deployment."
+  "error.schema_degraded": "Схему бази даних не оновлено. Виконайте `alembic upgrade head` у каталозі проєкту, потім перезапустіть сервер. Див. README → Deployment.",
+  "projects.new": "Новий проєкт",
+  "projects.name_placeholder": "Назва нового проєкту",
+  "projects.create": "Створити",
+  "projects.empty": "Проєктів ще немає",
+  "projects.rename": "Перейменувати",
+  "projects.save": "Зберегти",
+  "projects.delete": "Видалити",
+  "projects.delete_confirm": "Видалити цей проєкт і всі його джерела?",
+  "projects.error.name": "Назва проєкту має містити від 1 до 200 символів",
+  "projects.error.save": "Не вдалося оновити проєкт",
+  "projects.sources_heading": "Джерела",
+  "projects.sources_empty": "Джерел ще не додано"
 }

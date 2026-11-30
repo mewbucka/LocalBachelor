@@ -28,6 +28,7 @@ from app.core.settings_registry import (
 from app.db.session import get_db
 from app.i18n import request_locale, translate
 from app.models import User
+from app.repositories.projects import ProjectRepository
 from app.repositories.users import UserRepository
 
 router = APIRouter(tags=["settings-page"])
@@ -192,6 +193,7 @@ def settings_page(
         context={
             "sections": sections,
             "is_admin": is_admin,
+            "sidebar_projects": ProjectRepository(db, user.id).list(),
             "scope": effective_scope,
             "save_endpoint": (
                 "/api/settings/defaults"

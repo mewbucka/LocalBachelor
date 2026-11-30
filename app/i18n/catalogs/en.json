@@ -125,5 +125,17 @@
   "admin.reset_password": "Reset password",
   "admin.error.last_admin": "Cannot deactivate the last active administrator",
   "error.schema_degraded_title": "LocalBachelor is not ready",
-  "error.schema_degraded": "The database schema is not up to date. Run `alembic upgrade head` in the project directory, then restart the server. See README → Deployment."
+  "error.schema_degraded": "The database schema is not up to date. Run `alembic upgrade head` in the project directory, then restart the server. See README → Deployment.",
+  "projects.new": "New project",
+  "projects.name_placeholder": "New project name",
+  "projects.create": "Create",
+  "projects.empty": "No projects yet",
+  "projects.rename": "Rename",
+  "projects.save": "Save",
+  "projects.delete": "Delete",
+  "projects.delete_confirm": "Delete this project and all its sources?",
+  "projects.error.name": "Project name must be 1–200 characters",
+  "projects.error.save": "Could not update project",
+  "projects.sources_heading": "Sources",
+  "projects.sources_empty": "No sources added yet"
 }

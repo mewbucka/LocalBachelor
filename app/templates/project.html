@@ -1,0 +1,109 @@
+{#-
+  Project workspace page (roadmap 3.2; sources UI lands in 3.7).
+-#}
+{% extends "base.html" %}
+
+{% block title %}{{ project.name }} — {{ _("app.name") }}{% endblock %}
+
+{% block content %}
+<div class="lb-project-workspace" data-project-id="{{ project.id }}">
+  <div class="lb-project-header">
+    <h1 id="lb-project-title">{{ project.name }}</h1>
+    <div class="lb-project-actions">
+      <details class="lb-project-rename">
+        <summary class="lb-btn">{{ _("projects.rename") }}</summary>
+        <form class="lb-project-rename-form" id="lb-project-rename-form">
+          <input type="text"
+                 class="lb-setting-input"
+                 id="lb-project-rename-input"
+                 name="name"
+                 maxlength="200"
+                 value="{{ project.name }}"
+                 required>
+          <button type="submit" class="lb-btn lb-btn-primary">{{ _("projects.save") }}</button>
+        </form>
+      </details>
+      <button type="button" class="lb-btn lb-btn-danger" id="lb-project-delete-btn">
+        {{ _("projects.delete") }}
+      </button>
+    </div>
+  </div>
+  <p class="lb-project-error" id="lb-project-action-error" role="alert" hidden></p>
+
+  <section class="lb-project-sources-section">
+    <h2>{{ _("projects.sources_heading") }}</h2>
+    <div class="lb-empty">
+      <p>{{ _("projects.sources_empty") }}</p>
+    </div>
+  </section>
+</div>
+
+<script>
+  (function () {
+    var root = document.querySelector(".lb-project-workspace");
+    if (!root) return;
+    var projectId = root.dataset.projectId;
+    var errEl = document.getElementById("lb-project-action-error");
+
+    function showError(msg) {
+      if (!errEl) return;
+      errEl.textContent = msg;
+      errEl.hidden = false;
+    }
+
+    var renameForm = document.getElementById("lb-project-rename-form");
+    var renameInput = document.getElementById("lb-project-rename-input");
+    if (renameForm && renameInput) {
+      renameForm.addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        var name = renameInput.value.trim();
+        if (!name) return;
+        fetch("/api/projects/" + encodeURIComponent(projectId), {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": window._csrfToken()
+          },
+          body: JSON.stringify({ name: name })
+        })
+          .then(function (res) {
+            return res.json().catch(function () { return {}; }).then(function (data) {
+              return { ok: res.ok, data: data };
+            });
+          })
+          .then(function (result) {
+            if (result.ok) {
+              window.location.reload();
+            } else {
+              showError((result.data && result.data.detail) || window._("projects.error.save"));
+            }
+          })
+          .catch(function () {
+            showError(window._("projects.error.save"));
+          });
+      });
+    }
+
+    var deleteBtn = document.getElementById("lb-project-delete-btn");
+    if (deleteBtn) {
+      deleteBtn.addEventListener("click", function () {
+        if (!window.confirm(window._("projects.delete_confirm"))) return;
+        fetch("/api/projects/" + encodeURIComponent(projectId), {
+          method: "DELETE",
+          headers: { "X-CSRF-Token": window._csrfToken() }
+        })
+          .then(function (res) {
+            if (res.ok) {
+              window.location.href = "/";
+            } else {
+              showError(window._("projects.error.save"));
+            }
+          })
+          .catch(function () {
+            showError(window._("projects.error.save"));
+          });
+      });
+    }
+  })();
+</script>
+{% endblock %}

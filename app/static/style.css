@@ -553,3 +553,102 @@ a.lb-toggle-btn {
 .lb-status-error {
   color: var(--lb-danger);
 }
+
+/* --- projects sidebar + workspace (task 3.2) --- */
+.lb-sidebar-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--lb-border);
+}
+
+.lb-sidebar-heading {
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--lb-fg-muted);
+}
+
+.lb-project-create-form {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.lb-project-input {
+  font: inherit;
+  font-size: 0.9rem;
+  min-width: 0;
+  flex: 1;
+  padding: 0.25rem 0.45rem;
+  border: 1px solid var(--lb-border);
+  border-radius: 0.25rem;
+  background: var(--lb-surface);
+  color: var(--lb-fg);
+}
+
+.lb-project-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.lb-nav-link {
+  color: var(--lb-fg);
+  text-decoration: none;
+}
+
+.lb-nav-link:hover,
+.lb-nav-active {
+  background: var(--lb-surface);
+  border: 1px solid var(--lb-accent);
+  color: var(--lb-accent);
+  font-weight: 600;
+}
+
+.lb-project-error {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--lb-danger);
+}
+
+.lb-project-workspace {
+  max-width: 56rem;
+}
+
+.lb-project-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--lb-border);
+}
+
+.lb-project-header h1 {
+  margin: 0;
+  font-size: 1.4rem;
+}
+
+.lb-project-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.lb-project-rename summary {
+  list-style: none;
+}
+
+.lb-project-rename-form {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.4rem;
+}

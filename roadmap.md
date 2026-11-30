@@ -159,7 +159,7 @@ Tasks marked (post-MVP) may land after.
 - [x] 3.1 Schema: projects, sources, chunks (parent_id, offsets, page,
       lang), full index metadata + index_version, vec0, FTS5, jobs
       (attempt_id, state machine columns).
-- [ ] 3.2 Project CRUD API + left pane UI.
+- [x] 3.2 Project CRUD API + left pane UI.
 - [ ] 3.3 Extractors PDF/DOCX/MD/TXT + HTML/URL via trafilatura WITH fetch
       guard (locked rules).
 - [ ] 3.4 Chunker: token recursive + heading-aware; settings-driven;

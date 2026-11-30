@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from app.core.auth import resolve_session_user_id
 from app.db.session import get_db
 from app.models import User
+from app.repositories.projects import ProjectRepository
 from app.repositories.users import UserRepository
 
 router = APIRouter(tags=["pages"])
@@ -59,9 +60,12 @@ def home(request: Request, db: Session = Depends(get_db)) -> Response:
     user = db.get(User, uid)
     # The sidebar "Admin" link is shown only to active admins (task 1.5).
     is_admin = user is not None and user.role == "admin"
+    sidebar_projects = ProjectRepository(db, uid).list()
     templates: Jinja2Templates = request.app.state.templates
     return templates.TemplateResponse(
-        request=request, name="home.html", context={"is_admin": is_admin}
+        request=request,
+        name="home.html",
+        context={"is_admin": is_admin, "sidebar_projects": sidebar_projects},
     )
 
 

@@ -44,6 +44,7 @@ from app.core.passwords import MIN_PASSWORD_LENGTH, check_password_policy
 from app.db.session import get_db
 from app.i18n import request_locale, translate
 from app.models import User
+from app.repositories.projects import ProjectRepository
 from app.repositories.users import AdminGuardViolation, UserRepository
 
 router = APIRouter(tags=["admin"])
@@ -112,7 +113,11 @@ def _render_admin(
     submission.
     """
     users = UserRepository(db, admin.id).list_all_admin()
-    context: dict[str, object] = {"users": users, "is_admin": True}
+    context: dict[str, object] = {
+        "users": users,
+        "is_admin": True,
+        "sidebar_projects": ProjectRepository(db, admin.id).list(),
+    }
     if error is not None:
         context["error"] = error
     templates: Jinja2Templates = request.app.state.templates
