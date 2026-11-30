@@ -144,7 +144,7 @@ Tasks marked (post-MVP) may land after.
 - [x] 2.4 Embedding provider interface + OpenAI-compatible HTTP adapter
       (prefixes, normalize, dim check) + README recipe: serve any GGUF
       embedding via `llama-server --embedding`.
-- [ ] 2.5 Search provider interface + SearXNG + DuckDuckGo adapters with
+- [x] 2.5 Search provider interface + SearXNG + DuckDuckGo adapters with
       full SearchResult schema incl. error reasons.
 - [ ] 2.6 Settings UI: pickers, keys, endpoints, Test buttons; per-user
       with admin defaults fallback.
