@@ -184,13 +184,19 @@ the GGUF filename).
 ### Embeddings — serve any GGUF embedding model with llama-server (one command)
 
 ```sh
-llama-server -m /path/to/embedding-model.gguf --embedding --port 8081
+llama-server -m /path/to/embedding-model.gguf --embedding --host 127.0.0.1 --port 8081
 ```
 
-Then in Settings → embeddings: **OpenAI-compatible**, base URL
-`http://127.0.0.1:8081/v1`, model id as reported. Changing the embedding
-model (id / dim / prefixes) makes the old index incompatible and requires a
-full re-index (architecture.md §5).
+(Add `--pooling mean` or `--pooling cls` if your model card specifies a
+pooling mode.) Then in Settings → Embeddings: set base URL to
+`http://127.0.0.1:8081/v1`, model ID to the server-reported model name (usually
+the GGUF filename), leave API key empty for local servers, and optionally set
+query/passage prefixes (for example `query: ` / `passage: ` for E5 models) and
+the expected dimension (`0` auto-detects the dimension on Test; a positive
+number enforces a strict dimension check). All vectors are L2-normalized before
+storage and cosine search. Changing the embedding model, dimension, or prefixes
+makes the existing index incompatible and requires a full re-index
+(architecture.md §5).
 
 ### Web search
 

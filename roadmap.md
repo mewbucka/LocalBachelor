@@ -141,7 +141,7 @@ Tasks marked (post-MVP) may land after.
       storage; README: storage/loss/rotation procedure.
 - [x] 2.3 Chat provider interface + generic OpenAI-compatible adapter
       (streaming, test_connection).
-- [ ] 2.4 Embedding provider interface + OpenAI-compatible HTTP adapter
+- [x] 2.4 Embedding provider interface + OpenAI-compatible HTTP adapter
       (prefixes, normalize, dim check) + README recipe: serve any GGUF
       embedding via `llama-server --embedding`.
 - [ ] 2.5 Search provider interface + SearXNG + DuckDuckGo adapters with
