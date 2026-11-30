@@ -12,6 +12,9 @@ Source of truth: `architecture.md`. Process: `roadmap.md`.
 ## Requirements
 
 - Python 3.12
+- Pinned core dependencies installed by `pip install -e ".[dev]"` include
+  `sqlite-vec` (vector KNN), `pypdf` (PDF text extraction), `python-docx`
+  (DOCX extraction), and `trafilatura` (HTML/article extraction).
 - Optional sidecars for local providers: `llama-server` (chat and/or
   embeddings) and/or SearXNG — see [Sidecar recipes](#sidecar-recipes).
   DuckDuckGo search needs no server at all.
@@ -182,9 +185,10 @@ llama-server -m /path/to/Qwen3.8-27B-Q4_0.gguf --host 127.0.0.1 --port 8080
 ```
 
 Then in Settings → Chat: pick **OpenAI-compatible**, set base URL to
-`http://127.0.0.1:8080/v1`, model ID to the name the server reports
-(usually the GGUF filename), leave API key empty for local servers, and
-click **Test connection**.
+`http://127.0.0.1:8080/v1` (schemeless host/IP values like `127.0.0.1:8080/v1`
+auto-prepend `http://`), leave API key empty for local servers, and click
+**Fetch models** or **Test connection** to auto-discover the served model ID
+from `/models`.
 
 ### Embeddings — serve any GGUF embedding model with llama-server (one command)
 
@@ -229,8 +233,10 @@ via the UI.
 
 The default is loopback-only. Setting `host` to anything other than
 `127.0.0.1` / `localhost` / `::1` is an explicit opt-in: the app logs a
-startup warning and renders a persistent banner in the UI so the operator
-is aware the instance is reachable from other devices on the network.
+startup warning and renders a dismissible warning banner in the UI
+(dismissed state persists client-side in `localStorage` while the server
+startup warning log always remains intact) so the operator is aware the
+instance is reachable from other devices on the network.
 
 Cookies always carry `SameSite=Lax`; the `Secure` flag is added when the
 request arrives over HTTPS (direct scheme or a terminating proxy's
@@ -346,10 +352,19 @@ sample documents are not ingested into a live DB yet. The eval runner
 
 ## Status
 
-Phases 0, 1, and 2 (MVP scope: typed DB settings, Fernet-encrypted provider
-secrets, OpenAI-compatible chat and embedding adapters, SearXNG and keyless
-DuckDuckGo search adapters, and the editable Settings UI with Test
-connection buttons and admin-default fallback) are complete — see
-`roadmap.md` for the task list and `architecture.md` for all normative
-contracts. Phase 3 (sources & ingestion) is next; post-MVP provider
-adapters (tasks 2.8–2.11) remain deferred until after the MVP checkpoint.
+Phases 0, 1, 2 (MVP scope), and 3 (sources & ingestion) are complete:
+- Phase 3 delivers the relational + FTS5 (`unicode61`) + `sqlite-vec` (`vec0`)
+  schema (migration `0003`), owner-scoped Projects CRUD + live sidebar UI,
+  PDF/DOCX/MD/TXT/HTML extractors with the locked SSRF URL fetch guard,
+  recursive heading-aware chunking with parent links, the in-process DB-backed
+  ingestion worker with atomic `attempt_token` claims and crash reclaim,
+  `SQLiteVecStore` + batched embeddings (never holding SQLite write locks
+  during embedding HTTP calls), multipart file upload (25 MiB limit,
+  `X-CSRF-Token` header) + URL ingestion + Sources pane UI & chunk highlight
+  viewer, and atomic per-source index lifecycle with immediate GC of
+  retired/abandoned build rows.
+
+See `roadmap.md` for the full task list and `architecture.md` for all
+normative contracts. Phase 4 (retrieval & retrieval eval) is next; post-MVP
+provider adapters (tasks 2.8–2.11) remain deferred until after the MVP
+checkpoint.

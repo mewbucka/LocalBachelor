@@ -174,7 +174,7 @@ Tasks marked (post-MVP) may land after.
 - [x] 3.8 Index lifecycle impl: build new version alongside; atomic swap
       per source after full success; old version serves reads meanwhile;
       partial-build garbage collection.
-- [ ] 3.9 Docs sync.
+- [x] 3.9 Docs sync.
 
 ## Phase 4 — Retrieval & retrieval eval
 
