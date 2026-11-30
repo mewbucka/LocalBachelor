@@ -112,7 +112,30 @@ a.lb-toggle-btn {
   background: var(--lb-bg-alt);
   color: var(--lb-warning);
   font-size: 0.9rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+}
+
+.lb-lan-warning[hidden] {
+  display: none;
+}
+
+.lb-lan-warning-text {
   text-align: center;
+}
+
+.lb-lan-warning-dismiss {
+  font: inherit;
+  font-size: 1.1rem;
+  line-height: 1;
+  padding: 0.1rem 0.4rem;
+  border: 1px solid var(--lb-warning);
+  border-radius: 0.25rem;
+  background: transparent;
+  color: var(--lb-warning);
+  cursor: pointer;
 }
 
 /* -- three-pane shell (roadmap 1.4 mockup) ---------------------------------- */

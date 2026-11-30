@@ -42,6 +42,13 @@ _STATIC_PROVIDER_PICKERS: dict[str, tuple[str, str]] = {
 }
 
 
+#: Model ID keys that support ``/models`` auto-discovery in the UI.
+_MODEL_DISCOVERY_KEYS: dict[str, str] = {
+    "chat_model_id": "chat",
+    "embedding_model_id": "embeddings",
+}
+
+
 def _input_type(spec: SettingSpec) -> str:
     if spec.secret:
         return "password"
@@ -49,8 +56,6 @@ def _input_type(spec: SettingSpec) -> str:
         return "select"
     if spec.type == "int":
         return "number"
-    if spec.name.endswith("_url"):
-        return "url"
     return "text"
 
 
@@ -130,6 +135,8 @@ def _build_sections(
                     "editable": editable,
                     "can_clear_secret": can_clear_secret,
                     "can_reset": can_reset,
+                    "is_url": spec.name.endswith("_url"),
+                    "model_picker_kind": _MODEL_DISCOVERY_KEYS.get(key),
                     "source": source,
                     "source_label": translate(f"settings.source.{source}", locale),
                 }

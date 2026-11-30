@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import httpx
 
-from app.providers.common import ConnectionStatus
+from app.providers.common import ConnectionStatus, normalize_base_url
 from app.providers.search.base import SearchResult, infer_doc_type
 
 _DEFAULT_TIMEOUT = 15.0
@@ -12,7 +12,7 @@ _USER_AGENT = "LocalBachelor/0.1"
 
 
 def _normalize_base_url(base_url: str) -> str:
-    return base_url.strip().rstrip("/")
+    return normalize_base_url(base_url)
 
 
 class SearXNGSearchProvider:

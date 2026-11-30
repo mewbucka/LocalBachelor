@@ -18,14 +18,18 @@ from app.providers.chat.base import (
     ChatProviderError,
     StreamEvent,
 )
-from app.providers.common import ConnectionStatus, estimate_tokens_fallback
+from app.providers.common import (
+    ConnectionStatus,
+    estimate_tokens_fallback,
+    normalize_base_url,
+)
 
 _DEFAULT_TIMEOUT = 60.0
 _TEST_TIMEOUT_CAP = 15.0
 
 
 def _normalize_base_url(base_url: str) -> str:
-    return base_url.strip().rstrip("/")
+    return normalize_base_url(base_url)
 
 
 def _extract_error_message(body: bytes, fallback: str) -> str:
@@ -226,14 +230,14 @@ class OpenAICompatibleChatProvider:
         )
 
     async def test_connection(self) -> ConnectionStatus:
-        """Probe ``GET /models`` (falling back to a 1-token stream on 404/405)."""
+        """Probe ``GET /models`` (falling back to a 1-token stream on 404/405).
+
+        When ``model_id`` is empty, queries ``GET /models`` and auto-discovers
+        available model IDs from the server instead of failing immediately.
+        """
         if not self._base_url:
             return ConnectionStatus(
                 ok=False, error="not_configured", detail="base_url is required"
-            )
-        if not self._model_id:
-            return ConnectionStatus(
-                ok=False, error="not_configured", detail="model_id is required"
             )
 
         probe_timeout = min(self._timeout, _TEST_TIMEOUT_CAP)
@@ -253,6 +257,10 @@ class OpenAICompatibleChatProvider:
             return ConnectionStatus(ok=False, error="auth_error", detail=msg)
 
         if response.status_code in (404, 405):
+            if not self._model_id:
+                return ConnectionStatus(
+                    ok=False, error="not_configured", detail="model_id is required"
+                )
             return await self._probe_via_stream()
 
         if response.status_code >= 400:
@@ -272,26 +280,48 @@ class OpenAICompatibleChatProvider:
             )
 
         data = payload.get("data")
+        ids: list[str] = []
         if isinstance(data, list) and data:
             ids = [
-                item["id"]
+                item["id"].strip()
                 for item in data
-                if isinstance(item, dict) and isinstance(item.get("id"), str)
+                if isinstance(item, dict)
+                and isinstance(item.get("id"), str)
+                and item["id"].strip()
             ]
-            if ids and self._model_id not in ids:
-                preview = ", ".join(ids[:5])
+
+        if not self._model_id:
+            if ids:
                 return ConnectionStatus(
-                    ok=False,
-                    error="model_not_found",
-                    detail=f"Model '{self._model_id}' not in /models ({preview})",
-                    model_id=self._model_id,
+                    ok=True,
+                    detail="ok",
+                    model_id=ids[0],
+                    version=self._version,
+                    models=tuple(ids),
                 )
+            return ConnectionStatus(
+                ok=False,
+                error="not_configured",
+                detail="model_id is required",
+                models=(),
+            )
+
+        if ids and self._model_id not in ids:
+            preview = ", ".join(ids[:5])
+            return ConnectionStatus(
+                ok=False,
+                error="model_not_found",
+                detail=f"Model '{self._model_id}' not in /models ({preview})",
+                model_id=self._model_id,
+                models=tuple(ids),
+            )
 
         return ConnectionStatus(
             ok=True,
             detail="ok",
             model_id=self._model_id,
             version=self._version,
+            models=tuple(ids),
         )
 
     async def _probe_via_stream(self) -> ConnectionStatus:

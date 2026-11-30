@@ -965,3 +965,68 @@ def test_provider_test_search_duckduckgo_and_searxng_localized(page_client, page
     assert sx.status_code == 200
     assert sx.json()["ok"] is True
     assert sx.json()["message"] == "З'єднання успішне"
+
+
+def test_settings_url_normalization_and_model_discovery(client, app):
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        if request.url.path.endswith("/models"):
+            return httpx.Response(
+                200, json={"data": [{"id": "llama-server-model.gguf"}, {"id": "alt.gguf"}]}
+            )
+        return httpx.Response(
+            200, json={"data": [{"index": 0, "embedding": [1.0, 0.0, 0.0]}]}
+        )
+
+    app.state.provider_transport = httpx.MockTransport(handler)
+    csrf = _login(client, "alice", "alice-pass")
+
+    # Saving schemeless URLs normalizes them with http://.
+    saved = client.put(
+        "/api/settings",
+        json={
+            "chat_base_url": "192.168.1.100:8080/v1/",
+            "embedding_base_url": "192.168.1.100:8081/v1",
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert saved.status_code == 200
+    assert saved.json() == {
+        "chat_base_url": "http://192.168.1.100:8080/v1",
+        "embedding_base_url": "http://192.168.1.100:8081/v1",
+    }
+
+    # Test chat with empty model_id discovers models instead of failing not_configured.
+    chat_test = client.post(
+        "/api/settings/test/chat",
+        json={"chat_base_url": "192.168.1.100:8080/v1", "chat_model_id": ""},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert chat_test.status_code == 200
+    chat_data = chat_test.json()
+    assert chat_data["ok"] is True
+    assert chat_data["model_id"] == "llama-server-model.gguf"
+    assert chat_data["models"] == ["llama-server-model.gguf", "alt.gguf"]
+
+    # Test embeddings with empty model_id discovers models and probes dim.
+    emb_test = client.post(
+        "/api/settings/test/embeddings",
+        json={"embedding_base_url": "192.168.1.100:8081/v1", "embedding_model_id": ""},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert emb_test.status_code == 200
+    emb_data = emb_test.json()
+    assert emb_data["ok"] is True
+    assert emb_data["model_id"] == "llama-server-model.gguf"
+    assert emb_data["dim"] == 3
+    assert emb_data["models"] == ["llama-server-model.gguf", "alt.gguf"]
+
+    # Settings page renders datalists and Fetch models buttons.
+    html = client.get("/settings").text
+    assert 'id="datalist-chat_model_id"' in html
+    assert 'id="datalist-embedding_model_id"' in html
+    assert 'data-fetch-kind="chat"' in html
+    assert 'data-fetch-kind="embeddings"' in html
+    assert "Fetch models" in html

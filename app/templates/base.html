@@ -113,9 +113,40 @@
     </div>
   </header>
   {# LAN opt-in warning (task 1.6): shown only when the instance binds a
-     non-loopback host (app.state.lan_exposed, set in the app factory). #}
+     non-loopback host (app.state.lan_exposed, set in the app factory).
+     Dismissible client-side via localStorage so it stays hidden across loads
+     while the server startup WARNING log remains intact. #}
   {% if request.app.state.lan_exposed %}
-  <div class="lb-lan-warning" role="alert">{{ _("security.lan_warning") }}</div>
+  <div class="lb-lan-warning" id="lb-lan-warning" role="alert">
+    <span class="lb-lan-warning-text">{{ _("security.lan_warning") }}</span>
+    <button type="button"
+            class="lb-lan-warning-dismiss"
+            id="lb-lan-warning-dismiss"
+            aria-label="{{ _('security.lan_warning_dismiss') }}">{{ _("ui.close_symbol") }}</button>
+  </div>
+  <script>
+    (function () {
+      var key = "lb_lan_warning_dismissed";
+      var banner = document.getElementById("lb-lan-warning");
+      if (!banner) return;
+      try {
+        if (window.localStorage && window.localStorage.getItem(key) === "1") {
+          banner.hidden = true;
+        }
+      } catch (_e) {}
+      var btn = document.getElementById("lb-lan-warning-dismiss");
+      if (btn) {
+        btn.addEventListener("click", function () {
+          banner.hidden = true;
+          try {
+            if (window.localStorage) {
+              window.localStorage.setItem(key, "1");
+            }
+          } catch (_e) {}
+        });
+      }
+    })();
+  </script>
   {% endif %}
 
   <div class="lb-shell">

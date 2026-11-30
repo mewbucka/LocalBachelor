@@ -13,10 +13,25 @@ Ukrainian documents.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 
 #: Conservative Cyrillic-safe chars-per-token fallback (architecture §17 item 2).
 CHARS_PER_TOKEN_FALLBACK: float = 2.0
+
+_URL_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
+
+
+def normalize_base_url(base_url: str) -> str:
+    """Normalize a provider base URL: strip whitespace/trailing slashes and prepend ``http://``
+    when the user omits the scheme (e.g. ``192.168.1.100:8081/v1``).
+    """
+    cleaned = base_url.strip().rstrip("/")
+    if not cleaned:
+        return ""
+    if not _URL_SCHEME_RE.match(cleaned):
+        cleaned = f"http://{cleaned}"
+    return cleaned
 
 
 def estimate_tokens_fallback(text: str) -> int:
@@ -48,3 +63,4 @@ class ConnectionStatus:
     model_id: str | None = None
     version: str | None = None
     dim: int | None = None
+    models: tuple[str, ...] = ()

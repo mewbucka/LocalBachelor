@@ -13,7 +13,11 @@ from collections.abc import Sequence
 
 import httpx
 
-from app.providers.common import ConnectionStatus, estimate_tokens_fallback
+from app.providers.common import (
+    ConnectionStatus,
+    estimate_tokens_fallback,
+    normalize_base_url,
+)
 from app.providers.embeddings.base import (
     EmbeddingFingerprint,
     EmbeddingKind,
@@ -27,7 +31,7 @@ _TEST_TIMEOUT_CAP = 15.0
 
 
 def _normalize_base_url(base_url: str) -> str:
-    return base_url.strip().rstrip("/")
+    return normalize_base_url(base_url)
 
 
 def _extract_error_message(body: bytes, fallback: str) -> str:
@@ -253,36 +257,111 @@ class OpenAICompatibleEmbeddingProvider:
         """Embed ``texts`` in batches with ``kind`` prefix and L2 normalization."""
         return await self._embed_with_timeout(texts, kind, timeout=self._timeout)
 
+    async def _discover_models(
+        self, *, timeout: float
+    ) -> tuple[list[str], ConnectionStatus | None]:
+        """Query ``GET /models`` to discover served model IDs."""
+        models_url = f"{self._base_url}/models"
+        headers = {"Accept": "application/json"}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+
+        try:
+            async with self._make_client(timeout=timeout) as client:
+                response = await client.get(models_url, headers=headers)
+        except httpx.TimeoutException as exc:
+            return [], ConnectionStatus(ok=False, error="timeout", detail=str(exc))
+        except httpx.HTTPError as exc:
+            return [], ConnectionStatus(ok=False, error="connection_error", detail=str(exc))
+
+        if response.status_code in (401, 403):
+            msg = _extract_error_message(response.content, f"HTTP {response.status_code}")
+            return [], ConnectionStatus(ok=False, error="auth_error", detail=msg)
+
+        if response.status_code in (404, 405):
+            return [], None
+
+        if response.status_code >= 400:
+            msg = _extract_error_message(response.content, f"HTTP {response.status_code}")
+            return [], ConnectionStatus(ok=False, error="http_error", detail=msg)
+
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            return [], ConnectionStatus(
+                ok=False, error="invalid_response", detail=f"Invalid JSON from /models: {exc}"
+            )
+
+        if not isinstance(payload, dict):
+            return [], ConnectionStatus(
+                ok=False, error="invalid_response", detail="Unexpected /models payload"
+            )
+
+        data = payload.get("data")
+        ids: list[str] = []
+        if isinstance(data, list):
+            ids = [
+                item["id"].strip()
+                for item in data
+                if isinstance(item, dict)
+                and isinstance(item.get("id"), str)
+                and item["id"].strip()
+            ]
+        return ids, None
+
     async def test_connection(self) -> ConnectionStatus:
-        """Probe ``POST /embeddings`` and verify the returned vector dimension."""
+        """Probe ``POST /embeddings`` and verify the returned vector dimension.
+
+        When ``model_id`` is empty, queries ``GET /models`` first and, if the
+        server advertises models, probes ``POST /embeddings`` with the first
+        discovered model ID and returns all discovered IDs.
+        """
         if not self._base_url:
             return ConnectionStatus(
                 ok=False, error="not_configured", detail="base_url is required"
             )
+
+        probe_timeout = min(self._timeout, _TEST_TIMEOUT_CAP)
+        discovered_models: tuple[str, ...] = ()
+        original_model_id = self._model_id
         if not self._model_id:
-            return ConnectionStatus(
-                ok=False, error="not_configured", detail="model_id is required"
-            )
+            ids, err_status = await self._discover_models(timeout=probe_timeout)
+            if err_status is not None:
+                return err_status
+            if not ids:
+                return ConnectionStatus(
+                    ok=False, error="not_configured", detail="model_id is required"
+                )
+            discovered_models = tuple(ids)
+            self._model_id = ids[0]
 
         try:
             vectors = await self._embed_with_timeout(
                 ["connection test"],
                 kind="query",
-                timeout=min(self._timeout, _TEST_TIMEOUT_CAP),
+                timeout=probe_timeout,
             )
         except EmbeddingProviderError as exc:
+            probed_model = self._model_id
+            if not original_model_id:
+                self._model_id = original_model_id
             return ConnectionStatus(
                 ok=False,
                 error=exc.code,
                 detail=exc.message,
-                model_id=self._model_id,
+                model_id=probed_model,
                 dim=exc.actual_dim,
+                models=discovered_models,
             )
 
+        probed_model = self._model_id
+        if not original_model_id:
+            self._model_id = original_model_id
         actual_dim = len(vectors[0])
         return ConnectionStatus(
             ok=True,
             detail=f"ok (dim={actual_dim})",
-            model_id=self._model_id,
+            model_id=probed_model,
             dim=actual_dim,
+            models=discovered_models,
         )

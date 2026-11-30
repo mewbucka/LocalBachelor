@@ -16,7 +16,11 @@ from app.providers.chat import (
     OpenAICompatibleChatProvider,
     StreamEvent,
 )
-from app.providers.common import CHARS_PER_TOKEN_FALLBACK, estimate_tokens_fallback
+from app.providers.common import (
+    CHARS_PER_TOKEN_FALLBACK,
+    estimate_tokens_fallback,
+    normalize_base_url,
+)
 
 
 def _run(coro):
@@ -284,12 +288,56 @@ def test_stream_connection_error_raises():
 # -- test_connection ---------------------------------------------------------
 
 
+def test_normalize_base_url():
+    assert normalize_base_url("") == ""
+    assert normalize_base_url("   ") == ""
+    assert normalize_base_url("192.168.1.100:8080/v1/") == "http://192.168.1.100:8080/v1"
+    assert normalize_base_url("http://127.0.0.1:8080/v1/") == "http://127.0.0.1:8080/v1"
+    assert normalize_base_url("https://api.example.com/v1") == "https://api.example.com/v1"
+
+
 def test_connection_not_configured():
     assert _run(OpenAICompatibleChatProvider("", "m").test_connection()).error == "not_configured"
+
+    empty_models = httpx.MockTransport(lambda _r: httpx.Response(200, json={"data": []}))
     assert (
-        _run(OpenAICompatibleChatProvider("http://127.0.0.1:8080/v1", "").test_connection()).error
+        _run(
+            OpenAICompatibleChatProvider(
+                "http://127.0.0.1:8080/v1", "", transport=empty_models
+            ).test_connection()
+        ).error
         == "not_configured"
     )
+
+    no_models_endpoint = httpx.MockTransport(lambda _r: httpx.Response(404))
+    assert (
+        _run(
+            OpenAICompatibleChatProvider(
+                "http://127.0.0.1:8080/v1", "", transport=no_models_endpoint
+            ).test_connection()
+        ).error
+        == "not_configured"
+    )
+
+
+def test_connection_auto_discovers_models_and_normalizes_schemeless_url():
+    seen_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(str(request.url))
+        return httpx.Response(
+            200,
+            json={"data": [{"id": "qwen-27b.gguf"}, {"id": "llama-8b.gguf"}]},
+        )
+
+    provider = OpenAICompatibleChatProvider(
+        "192.168.1.100:8080/v1/", "", transport=httpx.MockTransport(handler)
+    )
+    status = _run(provider.test_connection())
+    assert seen_urls == ["http://192.168.1.100:8080/v1/models"]
+    assert status.ok is True
+    assert status.model_id == "qwen-27b.gguf"
+    assert status.models == ("qwen-27b.gguf", "llama-8b.gguf")
 
 
 def test_connection_models_ok():

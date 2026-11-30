@@ -277,6 +277,41 @@ def test_connection_not_configured():
     assert _run(OpenAICompatibleEmbeddingProvider("", "emb").test_connection()).error == (
         "not_configured"
     )
-    assert _run(
-        OpenAICompatibleEmbeddingProvider("http://127.0.0.1:8081/v1", "").test_connection()
-    ).error == "not_configured"
+    empty_models = httpx.MockTransport(lambda _r: httpx.Response(200, json={"data": []}))
+    assert (
+        _run(
+            OpenAICompatibleEmbeddingProvider(
+                "http://127.0.0.1:8081/v1", "", transport=empty_models
+            ).test_connection()
+        ).error
+        == "not_configured"
+    )
+
+
+def test_connection_auto_discovers_model_and_dim_with_schemeless_url():
+    seen: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, str(request.url)))
+        if request.url.path.endswith("/models"):
+            return httpx.Response(
+                200, json={"data": [{"id": "bge-m3.gguf"}, {"id": "nomic-embed.gguf"}]}
+            )
+        body = json.loads(request.content.decode("utf-8"))
+        assert body["model"] == "bge-m3.gguf"
+        return httpx.Response(
+            200, json={"data": [{"index": 0, "embedding": [0.5, 0.5, 0.5, 0.5]}]}
+        )
+
+    provider = OpenAICompatibleEmbeddingProvider(
+        "192.168.1.100:8081/v1", "", dim=0, transport=httpx.MockTransport(handler)
+    )
+    status = _run(provider.test_connection())
+    assert seen == [
+        ("GET", "http://192.168.1.100:8081/v1/models"),
+        ("POST", "http://192.168.1.100:8081/v1/embeddings"),
+    ]
+    assert status.ok is True
+    assert status.model_id == "bge-m3.gguf"
+    assert status.dim == 4
+    assert status.models == ("bge-m3.gguf", "nomic-embed.gguf")

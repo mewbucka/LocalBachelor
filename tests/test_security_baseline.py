@@ -276,12 +276,19 @@ def test_setup_form_with_matching_token_succeeds(fresh_client):
 
 
 def test_lan_flag_and_banner_on_non_loopback(tmp_path):
-    application, _ = _build_app(_write_config(tmp_path, "0.0.0.0"), seed=False)
+    application, records = _build_app(_write_config(tmp_path, "0.0.0.0"), seed=False)
     assert application.state.lan_exposed is True
+    assert _lan_warning(records) is True
     with TestClient(application) as test_client:
-        html = test_client.get("/login").text
-    assert 'class="lb-lan-warning"' in html
-    assert "local network" in html
+        html_en = test_client.get("/login").text
+        html_uk = test_client.get("/login", headers={"Accept-Language": "uk"}).text
+    assert 'class="lb-lan-warning"' in html_en
+    assert 'role="alert"' in html_en
+    assert "local network" in html_en
+    assert 'id="lb-lan-warning-dismiss"' in html_en
+    assert 'aria-label="Dismiss network access warning"' in html_en
+    assert "lb_lan_warning_dismissed" in html_en
+    assert 'aria-label="Приховати попередження про доступ у локальній мережі"' in html_uk
 
 
 def test_no_lan_banner_on_loopback(config_file):

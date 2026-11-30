@@ -112,10 +112,22 @@
                  id="setting-{{ item.key }}"
                  name="{{ item.key }}"
                  type="{{ item.input_type }}"
+                 {% if item.is_url %}inputmode="url"{% endif %}
+                 {% if item.model_picker_kind %}list="datalist-{{ item.key }}"{% endif %}
                  value="{{ item.value }}"
                  data-setting-key="{{ item.key }}"
                  data-setting-type="str"
                  {% if not item.editable %}disabled aria-disabled="true"{% endif %}>
+          {% if item.model_picker_kind %}
+          <datalist id="datalist-{{ item.key }}"></datalist>
+          {% if item.editable %}
+          <button type="button" class="lb-btn lb-fetch-models-btn"
+                  data-fetch-kind="{{ item.model_picker_kind }}"
+                  data-model-input="setting-{{ item.key }}">
+            {{ _("settings.fetch_models") }}
+          </button>
+          {% endif %}
+          {% endif %}
           {% endif %}
 
           <span class="lb-setting-badge lb-source-{{ item.source }}">{{ item.source_label }}</span>
@@ -278,27 +290,117 @@
       });
     });
 
+    var modelKeyByKind = {
+      chat: "chat_model_id",
+      embeddings: "embedding_model_id"
+    };
+
+    var urlKeyByKind = {
+      chat: "chat_base_url",
+      embeddings: "embedding_base_url"
+    };
+
+    function populateModelOptions(kind, models, discoveredModelId) {
+      var modelKey = modelKeyByKind[kind];
+      if (!modelKey) return;
+      var input = document.getElementById("setting-" + modelKey);
+      var datalist = document.getElementById("datalist-" + modelKey);
+      var list = Array.isArray(models) ? models.filter(Boolean) : [];
+      if (datalist && list.length > 0) {
+        datalist.textContent = "";
+        list.forEach(function (id) {
+          var opt = document.createElement("option");
+          opt.value = id;
+          datalist.appendChild(opt);
+        });
+      }
+      var autoId = discoveredModelId || (list.length > 0 ? list[0] : "");
+      if (input && !input.value.trim() && autoId) {
+        input.value = autoId;
+      }
+    }
+
+    function requestProviderTest(kind, form, opts) {
+      var payload = form ? collectSectionPayload(form) : {};
+      if (opts && opts.discoverModels && modelKeyByKind[kind]) {
+        payload[modelKeyByKind[kind]] = "";
+      }
+      payload.scope = scope;
+      return fetch("/api/settings/test/" + encodeURIComponent(kind), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": window._csrfToken()
+        },
+        body: JSON.stringify(payload)
+      })
+        .then(function (res) {
+          return res.json().catch(function () { return {}; }).then(function (data) {
+            return { httpOk: res.ok, data: data };
+          });
+        });
+    }
+
+    root.querySelectorAll(".lb-fetch-models-btn").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var kind = btn.dataset.fetchKind;
+        var form = btn.closest("form");
+        setStatus(kind, window._("settings.fetching_models"), "");
+        requestProviderTest(kind, form, { discoverModels: true })
+          .then(function (result) {
+            var data = result.data || {};
+            var models = Array.isArray(data.models) ? data.models : [];
+            populateModelOptions(kind, models, data.model_id);
+            if (models.length > 0) {
+              var msg = window._("settings.models_found") + ": " + models.length;
+              if (data.dim) {
+                msg += " (dim=" + data.dim + ")";
+              }
+              setStatus(kind, msg, "ok");
+            } else if (result.httpOk && data.ok) {
+              setStatus(kind, window._("settings.no_models_found"), "");
+            } else {
+              var errMsg =
+                data.message || data.detail || window._("settings.test.failed");
+              if (data.detail && data.detail !== errMsg && data.message) {
+                errMsg += ": " + data.detail;
+              }
+              setStatus(kind, errMsg, "error");
+            }
+          })
+          .catch(function () {
+            setStatus(kind, window._("settings.test.failed"), "error");
+          });
+      });
+    });
+
+    Object.keys(urlKeyByKind).forEach(function (kind) {
+      var urlInput = document.getElementById("setting-" + urlKeyByKind[kind]);
+      var modelInput = document.getElementById("setting-" + modelKeyByKind[kind]);
+      if (!urlInput || !modelInput) return;
+      urlInput.addEventListener("blur", function () {
+        if (!urlInput.value.trim() || modelInput.value.trim()) return;
+        var form = urlInput.closest("form");
+        requestProviderTest(kind, form, { discoverModels: true })
+          .then(function (result) {
+            var data = result.data || {};
+            var models = Array.isArray(data.models) ? data.models : [];
+            populateModelOptions(kind, models, data.model_id);
+          })
+          .catch(function () {});
+      });
+    });
+
     root.querySelectorAll(".lb-test-provider-btn").forEach(function (btn) {
       btn.addEventListener("click", function () {
         var kind = btn.dataset.testKind;
         var form = btn.closest("form");
-        var payload = form ? collectSectionPayload(form) : {};
-        payload.scope = scope;
         setStatus(kind, window._("settings.testing"), "");
-        fetch("/api/settings/test/" + encodeURIComponent(kind), {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-CSRF-Token": window._csrfToken()
-          },
-          body: JSON.stringify(payload)
-        })
-          .then(function (res) {
-            return res.json().catch(function () { return {}; }).then(function (data) {
-              return { httpOk: res.ok, data: data };
-            });
-          })
+        requestProviderTest(kind, form, { discoverModels: false })
           .then(function (result) {
+            if (result.data) {
+              populateModelOptions(kind, result.data.models, result.data.model_id);
+            }
             if (result.httpOk && result.data && result.data.ok) {
               var msg = result.data.message || window._("settings.test.ok");
               if (result.data.dim) {

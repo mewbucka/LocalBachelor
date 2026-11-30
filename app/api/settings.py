@@ -48,7 +48,7 @@ from app.core.settings_registry import (
 from app.db.session import get_db
 from app.i18n import request_locale, translate
 from app.models import User
-from app.providers.common import ConnectionStatus
+from app.providers.common import ConnectionStatus, normalize_base_url
 from app.providers.factory import (
     build_chat_provider,
     build_embedding_provider,
@@ -67,6 +67,11 @@ _ERROR_KEYS: dict[str, str] = {
 
 #: Provider sections that expose a Test Connection probe (task 2.6).
 _TESTABLE_PROVIDERS: frozenset[str] = frozenset({"chat", "embeddings", "search"})
+
+#: URL setting keys automatically normalized (auto-prepending ``http://`` when schemeless).
+_URL_SETTING_KEYS: frozenset[str] = frozenset(
+    {"chat_base_url", "embedding_base_url", "searxng_url"}
+)
 
 #: Machine-readable provider test error code -> localized catalog key.
 _TEST_ERROR_KEYS: dict[str, str] = {
@@ -214,9 +219,14 @@ def _apply_updates(
                 raise HTTPException(500, detail=translate("error.internal", locale))
             response[key] = MASKED
         else:
-            if not repo.set(key, value):
+            stored_value = (
+                normalize_base_url(value)
+                if key in _URL_SETTING_KEYS and isinstance(value, str)
+                else value
+            )
+            if not repo.set(key, stored_value):
                 raise HTTPException(500, detail=translate("error.internal", locale))
-            response[key] = value
+            response[key] = stored_value
     return response
 
 
@@ -267,11 +277,20 @@ def _resolve_provider_config(
             )
             continue
         if key in overrides:
-            resolved[key] = overrides[key]
+            raw_val = overrides[key]
+            resolved[key] = (
+                normalize_base_url(raw_val)
+                if key in _URL_SETTING_KEYS and isinstance(raw_val, str)
+                else raw_val
+            )
             continue
         own = own_repo.get(key) if own_repo is not None and spec.scope == "personal" else None
         value, _ = resolve_effective_value(spec, own, admin_repo.get(key))
-        resolved[key] = value
+        resolved[key] = (
+            normalize_base_url(value)
+            if key in _URL_SETTING_KEYS and isinstance(value, str)
+            else value
+        )
     return resolved
 
 
@@ -290,6 +309,7 @@ def _localize_test_status(kind: str, status: ConnectionStatus, locale: str) -> d
         "model_id": status.model_id,
         "version": status.version,
         "dim": status.dim,
+        "models": list(status.models),
     }
 
 
