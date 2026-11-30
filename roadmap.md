@@ -164,7 +164,7 @@ Tasks marked (post-MVP) may land after.
       guard (locked rules).
 - [x] 3.4 Chunker: token recursive + heading-aware; settings-driven;
       parent links + char/token offsets.
-- [ ] 3.5 Ingestion worker: queue, claim tokens, attempt_id, max_retries,
+- [x] 3.5 Ingestion worker: queue, claim tokens, attempt_id, max_retries,
       statuses, cancel, startup reclaim; test: kill mid-indexing → correct
       recovery, no double processing, no infinite retry.
 - [ ] 3.6 Embedding step: batch embed, write vec0+FTS5 with index_version,

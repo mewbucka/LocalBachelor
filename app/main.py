@@ -21,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
+from app.api.jobs import router as jobs_router
 from app.api.lang import router as lang_router
 from app.api.pages import router as pages_router
 from app.api.projects import router as projects_router
@@ -40,6 +41,7 @@ from app.core.theme import resolve_theme
 from app.db.engine import create_session_factory, init_engine
 from app.i18n import create_templates, request_locale, resolve_locale, translate
 from app.repositories.users import UserRepository
+from app.services.worker import IngestionWorker
 
 logger = logging.getLogger(__name__)
 
@@ -134,10 +136,11 @@ def create_app(config_path: str | Path = "config.yaml") -> FastAPI:
 
     engine = init_engine(settings)
     session_factory = create_session_factory(engine)
+    worker = IngestionWorker(session_factory)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        """Startup: schema preflight. Shutdown: dispose engine."""
+        """Startup: schema preflight + worker thread. Shutdown: stop worker + dispose engine."""
         result = run_preflight(engine)
         app.state.schema_status = result.status
         app.state.schema_head = result.head
@@ -150,13 +153,19 @@ def create_app(config_path: str | Path = "config.yaml") -> FastAPI:
                 result.current,
                 MIGRATE_CMD,
             )
-        yield
-        engine.dispose()
+        else:
+            worker.start()
+        try:
+            yield
+        finally:
+            worker.stop()
+            engine.dispose()
 
     app = FastAPI(title="LocalBachelor", debug=False, lifespan=lifespan)
     app.state.settings = settings
     app.state.engine = engine
     app.state.session_factory = session_factory
+    app.state.worker = worker
     # Task 1.1: the real session stack. Compact signed tokens (no
     # server-side session table); the signing key is config.yaml's
     # secret_key (roadmap rule 7).
@@ -358,6 +367,7 @@ def create_app(config_path: str | Path = "config.yaml") -> FastAPI:
     # the single static stylesheet.
     app.include_router(pages_router)
     app.include_router(projects_router)
+    app.include_router(jobs_router)
     app.include_router(settings_router)
     app.include_router(theme_router)
     # Task 2.1: the /settings page (read-only settings skeleton over the typed

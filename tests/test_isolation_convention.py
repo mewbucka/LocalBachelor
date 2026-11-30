@@ -39,6 +39,7 @@ REQUIRED_NEGATIVE_SUITES = {
     "users": "tests.test_repositories_users",
     "settings": "tests.test_repositories_settings",
     "projects": "tests.test_repositories_projects",
+    "jobs": "tests.test_repositories_jobs",
 }
 
 
