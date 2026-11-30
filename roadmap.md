@@ -167,7 +167,7 @@ Tasks marked (post-MVP) may land after.
 - [x] 3.5 Ingestion worker: queue, claim tokens, attempt_id, max_retries,
       statuses, cancel, startup reclaim; test: kill mid-indexing → correct
       recovery, no double processing, no infinite retry.
-- [ ] 3.6 Embedding step: batch embed, write vec0+FTS5 with index_version,
+- [x] 3.6 Embedding step: batch embed, write vec0+FTS5 with index_version,
       normalized vectors.
 - [ ] 3.7 Sources pane UI: icons, pages, chunks, status badges, viewer with
       chunk highlights, delete/re-index.

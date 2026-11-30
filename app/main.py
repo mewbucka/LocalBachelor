@@ -41,6 +41,7 @@ from app.core.theme import resolve_theme
 from app.db.engine import create_session_factory, init_engine
 from app.i18n import create_templates, request_locale, resolve_locale, translate
 from app.repositories.users import UserRepository
+from app.services.indexer import make_source_index_handler
 from app.services.worker import IngestionWorker
 
 logger = logging.getLogger(__name__)
@@ -179,6 +180,16 @@ def create_app(config_path: str | Path = "config.yaml") -> FastAPI:
     # mandatory in config.yaml, so the app always has a box: a secret
     # write can never fall back to plaintext.
     app.state.secrets = SecretsBox(settings.settings_key)
+    worker.register_handler(
+        "source.index",
+        make_source_index_handler(
+            engine=engine,
+            session_factory=session_factory,
+            data_dir=settings.resolved_data_dir,
+            secrets=app.state.secrets,
+            get_transport=lambda: getattr(app.state, "provider_transport", None),
+        ),
+    )
     # Task 1.3: the shared template env with the i18n globals (_(),
     # i18n_catalog_json(), jinja_locale(), csrf_token()); every HTML route
     # renders through it (architecture §14).
