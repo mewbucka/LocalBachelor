@@ -1,5 +1,11 @@
 {#-
-  Project workspace page (roadmap 3.2; sources UI lands in 3.7).
+  Project workspace & Sources pane UI (roadmap 3.2, 3.7).
+
+  Main pane: project header (rename/delete) + Sources upload/URL controls +
+  sources list (format badge, pages, chunks, status badge, re-index/delete/view).
+  Right context pane: interactive document viewer showing active chunks and
+  highlighting the selected chunk span inside its section context.
+  All mutating calls send X-CSRF-Token (Open Decision #8 for multipart).
 -#}
 {% extends "base.html" %}
 
@@ -32,9 +38,86 @@
 
   <section class="lb-project-sources-section">
     <h2>{{ _("projects.sources_heading") }}</h2>
+
+    <div class="lb-sources-controls">
+      <form class="lb-source-form" id="lb-source-upload-form">
+        <label class="lb-source-label" for="lb-source-file-input">{{ _("sources.upload_label") }}</label>
+        <div class="lb-source-form-row">
+          <input type="file"
+                 id="lb-source-file-input"
+                 name="file"
+                 accept=".pdf,.docx,.md,.markdown,.txt,.html,.htm"
+                 required>
+          <button type="submit" class="lb-btn lb-btn-primary">{{ _("sources.upload_btn") }}</button>
+        </div>
+      </form>
+
+      <form class="lb-source-form" id="lb-source-url-form">
+        <label class="lb-source-label" for="lb-source-url-input">{{ _("sources.url_label") }}</label>
+        <div class="lb-source-form-row">
+          <input type="text"
+                 class="lb-setting-input"
+                 id="lb-source-url-input"
+                 name="url"
+                 inputmode="url"
+                 placeholder="{{ _('sources.url_placeholder') }}"
+                 required>
+          <button type="submit" class="lb-btn lb-btn-primary">{{ _("sources.add_url_btn") }}</button>
+        </div>
+      </form>
+    </div>
+
+    <p class="lb-settings-status" id="lb-sources-status" role="status" aria-live="polite"></p>
+
+    {% if sources %}
+    <ul class="lb-source-list" id="lb-source-list">
+      {% for src in sources %}
+      <li class="lb-source-card" data-source-id="{{ src.id }}">
+        <div class="lb-source-info">
+          <span class="lb-source-icon lb-format-{{ src.format }}">{{ _("sources.format." ~ src.format) if src.format in ("pdf", "docx", "md", "txt", "html", "url") else _("sources.format.file") }}</span>
+          <div class="lb-source-meta">
+            <strong class="lb-source-title">{{ src.title }}</strong>
+            <div class="lb-source-stats">
+              <span class="lb-status-badge lb-badge-{{ src.status }}">{{ _("sources.status." ~ src.status) }}</span>
+              {% if src.page_count is not none %}
+              <span class="lb-source-stat">{{ _("sources.pages") }}: {{ src.page_count }}</span>
+              {% endif %}
+              <span class="lb-source-stat">{{ _("sources.chunks") }}: {{ src.chunk_count }}</span>
+              {% if src.re_index_required %}
+              <span class="lb-status-badge lb-badge-warning">{{ _("sources.reindex_required") }}</span>
+              {% endif %}
+            </div>
+            {% if src.error %}
+            <p class="lb-project-error">{{ src.error }}</p>
+            {% endif %}
+          </div>
+        </div>
+        <div class="lb-source-actions">
+          <button type="button"
+                  class="lb-btn lb-source-view-btn"
+                  data-source-id="{{ src.id }}"
+                  data-source-title="{{ src.title }}">
+            {{ _("sources.view") }}
+          </button>
+          <button type="button"
+                  class="lb-btn lb-source-reindex-btn"
+                  data-source-id="{{ src.id }}">
+            {{ _("sources.reindex") }}
+          </button>
+          <button type="button"
+                  class="lb-btn lb-btn-danger lb-source-delete-btn"
+                  data-source-id="{{ src.id }}">
+            {{ _("sources.delete") }}
+          </button>
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
     <div class="lb-empty">
       <p>{{ _("projects.sources_empty") }}</p>
     </div>
+    {% endif %}
   </section>
 </div>
 
@@ -44,11 +127,18 @@
     if (!root) return;
     var projectId = root.dataset.projectId;
     var errEl = document.getElementById("lb-project-action-error");
+    var srcStatusEl = document.getElementById("lb-sources-status");
 
     function showError(msg) {
       if (!errEl) return;
       errEl.textContent = msg;
       errEl.hidden = false;
+    }
+
+    function setSourceStatus(msg, state) {
+      if (!srcStatusEl) return;
+      srcStatusEl.textContent = msg;
+      srcStatusEl.className = "lb-settings-status" + (state ? " lb-status-" + state : "");
     }
 
     var renameForm = document.getElementById("lb-project-rename-form");
@@ -104,6 +194,179 @@
           });
       });
     }
+
+    // Multipart upload (Open Decision #8: X-CSRF-Token header, never form-field CSRF).
+    var uploadForm = document.getElementById("lb-source-upload-form");
+    var fileInput = document.getElementById("lb-source-file-input");
+    if (uploadForm && fileInput) {
+      uploadForm.addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        if (!fileInput.files || !fileInput.files.length) return;
+        var fd = new FormData();
+        fd.append("file", fileInput.files[0]);
+        setSourceStatus(window._("sources.uploading"), "");
+        fetch("/api/projects/" + encodeURIComponent(projectId) + "/sources/upload", {
+          method: "POST",
+          headers: { "X-CSRF-Token": window._csrfToken() },
+          body: fd
+        })
+          .then(function (res) {
+            return res.json().catch(function () { return {}; }).then(function (data) {
+              return { ok: res.ok, data: data };
+            });
+          })
+          .then(function (result) {
+            if (result.ok) {
+              window.location.reload();
+            } else {
+              setSourceStatus(
+                (result.data && result.data.detail) || window._("sources.error.upload"),
+                "error"
+              );
+            }
+          })
+          .catch(function () {
+            setSourceStatus(window._("sources.error.upload"), "error");
+          });
+      });
+    }
+
+    // URL source addition.
+    var urlForm = document.getElementById("lb-source-url-form");
+    var urlInput = document.getElementById("lb-source-url-input");
+    if (urlForm && urlInput) {
+      urlForm.addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        var url = urlInput.value.trim();
+        if (!url) return;
+        setSourceStatus(window._("sources.adding_url"), "");
+        fetch("/api/projects/" + encodeURIComponent(projectId) + "/sources/url", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": window._csrfToken()
+          },
+          body: JSON.stringify({ url: url })
+        })
+          .then(function (res) {
+            return res.json().catch(function () { return {}; }).then(function (data) {
+              return { ok: res.ok, data: data };
+            });
+          })
+          .then(function (result) {
+            if (result.ok) {
+              window.location.reload();
+            } else {
+              setSourceStatus(
+                (result.data && result.data.detail) || window._("sources.error.url_fetch_failed"),
+                "error"
+              );
+            }
+          })
+          .catch(function () {
+            setSourceStatus(window._("sources.error.url_fetch_failed"), "error");
+          });
+      });
+    }
+
+    // Re-index & Delete buttons.
+    root.querySelectorAll(".lb-source-reindex-btn").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var sid = btn.dataset.sourceId;
+        fetch("/api/sources/" + encodeURIComponent(sid) + "/reindex", {
+          method: "POST",
+          headers: { "X-CSRF-Token": window._csrfToken() }
+        }).then(function (res) {
+          if (res.ok) window.location.reload();
+        });
+      });
+    });
+
+    root.querySelectorAll(".lb-source-delete-btn").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        if (!window.confirm(window._("sources.delete_confirm"))) return;
+        var sid = btn.dataset.sourceId;
+        fetch("/api/sources/" + encodeURIComponent(sid), {
+          method: "DELETE",
+          headers: { "X-CSRF-Token": window._csrfToken() }
+        }).then(function (res) {
+          if (res.ok) window.location.reload();
+        });
+      });
+    });
+
+    // Document viewer + chunk highlight in right context pane.
+    var viewerTitle = document.getElementById("lb-viewer-title");
+    var viewerChunks = document.getElementById("lb-viewer-chunks");
+    var viewerExcerpt = document.getElementById("lb-viewer-excerpt");
+
+    function renderHighlightedChunk(detail) {
+      if (!viewerExcerpt) return;
+      var text = detail.context_text || detail.text || "";
+      var start = typeof detail.highlight_start === "number" ? detail.highlight_start : 0;
+      var end = typeof detail.highlight_end === "number" ? detail.highlight_end : text.length;
+      viewerExcerpt.textContent = "";
+      var before = document.createTextNode(text.slice(0, start));
+      var mark = document.createElement("mark");
+      mark.className = "lb-chunk-highlight";
+      mark.textContent = text.slice(start, end);
+      var after = document.createTextNode(text.slice(end));
+      viewerExcerpt.appendChild(before);
+      viewerExcerpt.appendChild(mark);
+      viewerExcerpt.appendChild(after);
+    }
+
+    function loadChunkDetail(sourceId, chunkId) {
+      fetch("/api/sources/" + encodeURIComponent(sourceId) + "/chunks/" + encodeURIComponent(chunkId))
+        .then(function (res) { return res.ok ? res.json() : null; })
+        .then(function (detail) {
+          if (detail) renderHighlightedChunk(detail);
+        });
+    }
+
+    root.querySelectorAll(".lb-source-view-btn").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var sid = btn.dataset.sourceId;
+        var title = btn.dataset.sourceTitle || "";
+        if (viewerTitle) viewerTitle.textContent = title;
+        if (viewerExcerpt) viewerExcerpt.textContent = "";
+        if (viewerChunks) viewerChunks.textContent = window._("sources.loading_chunks");
+        fetch("/api/sources/" + encodeURIComponent(sid) + "/chunks")
+          .then(function (res) { return res.ok ? res.json() : []; })
+          .then(function (chunks) {
+            if (!viewerChunks) return;
+            viewerChunks.textContent = "";
+            if (!chunks.length) {
+              viewerChunks.textContent = window._("sources.no_chunks");
+              return;
+            }
+            chunks.forEach(function (c, idx) {
+              var item = document.createElement("button");
+              item.type = "button";
+              item.className = "lb-viewer-chunk-btn";
+              var label = "#" + (idx + 1);
+              if (c.page) label += " p." + c.page;
+              if (c.heading_path) label += " [" + c.heading_path + "]";
+              item.textContent = label + " — " + (c.preview || "");
+              item.addEventListener("click", function () {
+                loadChunkDetail(sid, c.id);
+              });
+              viewerChunks.appendChild(item);
+            });
+            loadChunkDetail(sid, chunks[0].id);
+          });
+      });
+    });
   })();
 </script>
+{% endblock %}
+
+{% block context %}
+<div class="lb-source-viewer" id="lb-source-viewer">
+  <h2 id="lb-viewer-title">{{ _("sources.viewer_title") }}</h2>
+  <div class="lb-viewer-chunks" id="lb-viewer-chunks">
+    <p class="lb-nav-hint">{{ _("sources.viewer_hint") }}</p>
+  </div>
+  <pre class="lb-viewer-excerpt" id="lb-viewer-excerpt"></pre>
+</div>
 {% endblock %}

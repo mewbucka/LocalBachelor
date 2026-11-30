@@ -39,22 +39,33 @@ CSRF_COOKIE = "lb_csrf"
 CSRF_HEADER = "X-CSRF-Token"
 #: Hidden form field a browser form posts the token in (double-submit).
 CSRF_FORM_FIELD = "csrf_token"
+#: Default max multipart upload size (25 MiB; architecture §17 item 8).
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 #: The token is stable for the browser's lifetime of the cookie; a 30-day
 #: max_age keeps the cookie from becoming a permanent artifact.
 CSRF_COOKIE_TTL_SECONDS = 30 * 24 * 60 * 60
 
 
-def is_form_encoded(request: Request) -> bool:
-    """True for a form-encoded (browser) submission; else the JSON API path.
-
-    A request with no content-type at all is NOT form-encoded (it is the
-    token-less API path). Cross-site attacks can only POST a form-encoded
-    body, so the double-submit check gates on exactly this.
-    """
+def is_url_encoded_form(request: Request) -> bool:
+    """True for ``application/x-www-form-urlencoded`` browser form submissions."""
     ctype = request.headers.get("content-type", "").lower()
-    return ctype.startswith("application/x-www-form-urlencoded") or ctype.startswith(
-        "multipart/form-data"
-    )
+    return ctype.startswith("application/x-www-form-urlencoded")
+
+
+def is_multipart_form(request: Request) -> bool:
+    """True for ``multipart/form-data`` file upload requests."""
+    ctype = request.headers.get("content-type", "").lower()
+    return ctype.startswith("multipart/form-data")
+
+
+def is_form_encoded(request: Request) -> bool:
+    """True for URL-encoded browser form submissions (CSRF via form field).
+
+    Open Decision #8 (architecture §17): multipart uploads use the
+    ``X-CSRF-Token`` header instead of a form field so the CSRF middleware
+    never buffers large upload bodies in memory.
+    """
+    return is_url_encoded_form(request)
 
 
 class CsrfManager:

@@ -28,11 +28,19 @@ from app.api.projects import router as projects_router
 from app.api.settings import router as settings_router
 from app.api.settings_page import router as settings_page_router
 from app.api.setup import router as setup_router
+from app.api.sources import router as sources_router
 from app.api.theme import router as theme_router
 from app.api.users import router as users_router
 from app.config import load_settings
 from app.core.auth import SessionManager, resolve_session_user_id
-from app.core.csrf import CSRF_FORM_FIELD, CSRF_HEADER, CsrfManager, is_form_encoded
+from app.core.csrf import (
+    CSRF_FORM_FIELD,
+    CSRF_HEADER,
+    MAX_UPLOAD_BYTES,
+    CsrfManager,
+    is_multipart_form,
+    is_url_encoded_form,
+)
 from app.core.errors import CORRELATION_HEADER, correlation_id_for, register_error_handlers
 from app.core.logging import setup_logging
 from app.core.preflight import MIGRATE_CMD, SchemaStatus, run_preflight
@@ -237,7 +245,36 @@ def create_app(config_path: str | Path = "config.yaml") -> FastAPI:
         # is left uncovered). The token is accepted from the X-CSRF-Token
         # header (JSON) or the csrf_token form field (form POSTs).
         if method in _CSRF_MUTATING_METHODS and not _csrf_exempt(method, path):
-            if is_form_encoded(request):
+            if is_multipart_form(request):
+                # Open Decision #8 (architecture §17): NEVER buffer multipart
+                # upload bodies in middleware. Enforce X-CSRF-Token header
+                # (signed-in callers; anonymous hits 401 first) AND reject
+                # oversized Content-Length before reading any stream bytes.
+                signed_in = getattr(request.state, "session_user_id", None) is not None
+                if signed_in:
+                    header_token = request.headers.get(CSRF_HEADER)
+                    if not manager.validate_double_submit(request, header_token):
+                        return _csrf_forbidden(request)
+                max_bytes = int(getattr(request.app.state, "max_upload_bytes", MAX_UPLOAD_BYTES))
+                raw_len = request.headers.get("content-length")
+                if raw_len is not None:
+                    try:
+                        if int(raw_len) > max_bytes:
+                            cid = correlation_id_for(request)
+                            return JSONResponse(
+                                status_code=413,
+                                content={
+                                    "error": "payload_too_large",
+                                    "detail": translate(
+                                        "sources.error.too_large", request_locale(request)
+                                    ),
+                                    "correlation_id": cid,
+                                },
+                                headers={CORRELATION_HEADER: cid},
+                            )
+                    except ValueError:
+                        pass
+            elif is_url_encoded_form(request):
                 # Form POSTs are enforced for ANY caller (a cross-site page
                 # can auto-submit a form-encoded body, so this covers
                 # anonymous login/first-run/setup and signed-in logout/admin
@@ -378,6 +415,7 @@ def create_app(config_path: str | Path = "config.yaml") -> FastAPI:
     # the single static stylesheet.
     app.include_router(pages_router)
     app.include_router(projects_router)
+    app.include_router(sources_router)
     app.include_router(jobs_router)
     app.include_router(settings_router)
     app.include_router(theme_router)

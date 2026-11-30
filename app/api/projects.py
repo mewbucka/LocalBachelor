@@ -8,11 +8,13 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.api.sources import serialize_project_sources
 from app.core.auth import get_current_user
 from app.db.session import get_db
 from app.i18n import request_locale, translate
 from app.models import Project, User
 from app.repositories.projects import ProjectRepository
+from app.repositories.sources import SourceRepository
 from app.repositories.users import UserRepository
 
 router = APIRouter(tags=["projects"])
@@ -141,12 +143,15 @@ def project_page(
     if project is None:
         raise HTTPException(404, detail=translate("error.not_found", request_locale(request)))
 
+    raw_sources = SourceRepository(db, user.id).list_by_project(project.id)
+    sources = serialize_project_sources(request, db, user, raw_sources)
     templates: Jinja2Templates = request.app.state.templates
     return templates.TemplateResponse(
         request=request,
         name="project.html",
         context={
             "project": project,
+            "sources": sources,
             "sidebar_projects": repo.list(),
             "active_project_id": project.id,
             "is_admin": user.role == "admin",

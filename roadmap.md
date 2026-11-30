@@ -169,7 +169,7 @@ Tasks marked (post-MVP) may land after.
       recovery, no double processing, no infinite retry.
 - [x] 3.6 Embedding step: batch embed, write vec0+FTS5 with index_version,
       normalized vectors.
-- [ ] 3.7 Sources pane UI: icons, pages, chunks, status badges, viewer with
+- [x] 3.7 Sources pane UI: icons, pages, chunks, status badges, viewer with
       chunk highlights, delete/re-index.
 - [ ] 3.8 Index lifecycle impl: build new version alongside; atomic swap
       per source after full success; old version serves reads meanwhile;

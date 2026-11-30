@@ -883,10 +883,16 @@ Target-server environment probe (second target) — RESOLVED
 
 **Status:** RESOLVED.
 
-8. **CSRF multipart handling** — the CSRF middleware buffers mutating
-   request bodies (`request.body()` before parse; see §13). Decide
-   multipart handling — `X-CSRF-Token` header only for multipart uploads
-   and/or a max upload size — before the Phase 3 upload task.
+8. **CSRF multipart handling** — RESOLVED (task 3.7). The CSRF middleware
+   NEVER buffers `multipart/form-data` bodies (`request.body()` /
+   `request.form()` are used only for `application/x-www-form-urlencoded`
+   browser forms). Multipart uploads require the `X-CSRF-Token` header
+   double-submit token (for signed-in callers; anonymous hits 401 first)
+   and enforce a max upload size (`MAX_UPLOAD_BYTES = 25 MiB`) at TWO
+   layers: an immediate `Content-Length` check in middleware (returning
+   structured 413 `payload_too_large` before reading) and chunked
+   streaming size enforcement inside the upload route for chunked /
+   headerless uploads. **Status:** RESOLVED (task 3.7).
 9. **CSRF enforcement model** — RESOLVED. Inverted from a positive
    allow-list to **deny-by-default**: the middleware checks every mutating
    request (POST/PUT/PATCH/DELETE) unless the (method, path) is in the
