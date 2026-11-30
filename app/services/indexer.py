@@ -53,6 +53,7 @@ from app.repositories.settings import SettingsRepository
 from app.repositories.sources import SourceRepository
 from app.services.chunker import ChunkConfig, chunk_document
 from app.services.extractors import ExtractionError, parse_document
+from app.services.index_lifecycle import purge_build_rows
 from app.services.worker import JobCancelledError, JobContext, JobFatalError
 
 logger = logging.getLogger(__name__)
@@ -152,6 +153,9 @@ def _mark_build_abandoned(
                 source.status = "ready"
             source.error = error[:2000] if error else None
             source.updated_at = now
+        # Immediately GC any partial rows written by this abandoned build (§7).
+        if source is None or source.active_index_version != index_version:
+            purge_build_rows(session, source_id, index_version)
         session.commit()
     except Exception:
         session.rollback()
@@ -435,6 +439,20 @@ def index_source(
         source.updated_at = now
 
         session.commit()
+
+        # Open Decision #5: immediately GC the retired version's bulk rows AFTER
+        # the atomic swap commits, keeping the lightweight index_builds audit row.
+        if old_active_ver is not None and old_active_ver != new_version:
+            try:
+                purge_build_rows(session, source.id, old_active_ver)
+                session.commit()
+            except Exception:
+                session.rollback()
+                logger.warning(
+                    "deferred GC of retired build rows",
+                    extra={"source_id": source.id, "retired_version": old_active_ver},
+                )
+
         return IndexResult(
             source_id=source.id,
             index_version=new_version,

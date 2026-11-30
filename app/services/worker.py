@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.models import Job, Project, Source, User
 from app.repositories.jobs import JobRepository
+from app.services.index_lifecycle import reclaim_stale_builds_and_gc
 
 logger = logging.getLogger(__name__)
 
@@ -154,12 +155,13 @@ class IngestionWorker:
             session.close()
 
     def start(self) -> None:
-        """Reclaim stale jobs and start the background worker thread (idempotent)."""
+        """Reclaim stale jobs & partial index builds, then start the worker thread."""
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 return
             self._stop_event.clear()
             self.reclaim_stale_jobs()
+            reclaim_stale_builds_and_gc(self._session_factory)
             self._thread = threading.Thread(
                 target=self._loop,
                 name="lb-ingestion-worker",

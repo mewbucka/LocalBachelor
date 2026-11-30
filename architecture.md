@@ -822,8 +822,15 @@ section above.
    probe and Phase 4 eval runs.
 4. **Conversation grouping** — flat per-project messages vs named
    conversations; resolve before Phase 5.
-5. **Retired index version retention** — immediate GC after swap vs
-   deferred cleanup; resolve in Phase 3.
+5. **Retired index version retention** — RESOLVED (task 3.8). **Immediate
+   GC after swap** for bulk rows (`chunks`, `vec0`, `chunks_fts`) while
+   retaining the lightweight `index_builds` row (`state='retired'` /
+   `state='abandoned'`) as an audit trail. During a rebuild the old active
+   version keeps serving reads until the atomic swap transaction commits;
+   retired bulk rows are purged only after the swap commits, and abandoned
+   / crash-stranded `building` builds are purged immediately on failure and
+   during worker startup reclaim (`reclaim_stale_builds_and_gc`). **Status:**
+   RESOLVED (task 3.8).
 6. **RRF constant `k`** — default 60; tune via Phase 4 eval runs.
 7. **sqlite-vec + SQLite versions on the target Linux server** — recorded
    here by task 0.6: run `scripts/probe_env.py` on the server with the app

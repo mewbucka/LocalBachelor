@@ -41,6 +41,7 @@ REQUIRED_NEGATIVE_SUITES = {
     "projects": "tests.test_repositories_projects",
     "jobs": "tests.test_repositories_jobs",
     "sources": "tests.test_repositories_sources",
+    "chunks": "tests.test_repositories_chunks",
 }
 
 

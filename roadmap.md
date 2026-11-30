@@ -171,7 +171,7 @@ Tasks marked (post-MVP) may land after.
       normalized vectors.
 - [x] 3.7 Sources pane UI: icons, pages, chunks, status badges, viewer with
       chunk highlights, delete/re-index.
-- [ ] 3.8 Index lifecycle impl: build new version alongside; atomic swap
+- [x] 3.8 Index lifecycle impl: build new version alongside; atomic swap
       per source after full success; old version serves reads meanwhile;
       partial-build garbage collection.
 - [ ] 3.9 Docs sync.
