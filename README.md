@@ -168,18 +168,23 @@ sessions.
 
 ## Sidecar recipes
 
-Local providers run outside LocalBachelor; you manage them. The Settings UI
-(Phase 2) connects to them.
+Local providers run outside LocalBachelor; you manage them. Open
+`/settings` after signing in to configure endpoints, model IDs, optional
+API keys (Fernet-encrypted at rest, masked in the UI), and verify each
+provider with its **Test connection** button. Administrators also have an
+**Admin defaults** tab on `/settings` to publish shared defaults that
+every user inherits unless they override a setting personally.
 
 ### Chat — serve any GGUF model with llama-server (one command)
 
 ```sh
-llama-server -m /path/to/Qwen3.8-27B-Q4_0.gguf --port 8080
+llama-server -m /path/to/Qwen3.8-27B-Q4_0.gguf --host 127.0.0.1 --port 8080
 ```
 
-Then in Settings → chat: pick **OpenAI-compatible**, base URL
-`http://127.0.0.1:8080/v1`, model id = the name the server reports (usually
-the GGUF filename).
+Then in Settings → Chat: pick **OpenAI-compatible**, set base URL to
+`http://127.0.0.1:8080/v1`, model ID to the name the server reports
+(usually the GGUF filename), leave API key empty for local servers, and
+click **Test connection**.
 
 ### Embeddings — serve any GGUF embedding model with llama-server (one command)
 
@@ -341,6 +346,10 @@ sample documents are not ingested into a live DB yet. The eval runner
 
 ## Status
 
-Phase 1 complete (users, auth, i18n, security baseline, tenant isolation)
-— see `roadmap.md` for the task list and `architecture.md` for all
-normative contracts. Phase 2 (settings & local-first providers) is next.
+Phases 0, 1, and 2 (MVP scope: typed DB settings, Fernet-encrypted provider
+secrets, OpenAI-compatible chat and embedding adapters, SearXNG and keyless
+DuckDuckGo search adapters, and the editable Settings UI with Test
+connection buttons and admin-default fallback) are complete — see
+`roadmap.md` for the task list and `architecture.md` for all normative
+contracts. Phase 3 (sources & ingestion) is next; post-MVP provider
+adapters (tasks 2.8–2.11) remain deferred until after the MVP checkpoint.

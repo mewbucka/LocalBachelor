@@ -31,9 +31,9 @@ Docs-sync tasks at the end of each phase keep this file consistent.
 
 ## 2. Layout
 
-Repository layout. Phases 0 and 1 are complete: entries with a Phase 0 or
-Phase 1 task number exist now; entries for later phases appear as their
-roadmap tasks land.
+Repository layout. Phases 0, 1, and 2 (MVP scope: tasks 2.1–2.7) are
+complete: entries with a Phase 0, 1, or 2 task number exist now; entries
+for later phases appear as their roadmap tasks land.
 
 ```
 LocalBachelor/
@@ -88,9 +88,11 @@ LocalBachelor/
 │   ├── services/              # (Phase 3+) chunker, indexer, retrieval, chat pipeline,
 │   │                          # citation validator, eval runner, job queue
 │   ├── providers/
-│   │   ├── chat/              # (Phase 2) OpenAI-compatible (+ post-MVP adapters)
-│   │   ├── embeddings/        # (Phase 2) OpenAI-compatible HTTP (+ post-MVP)
-│   │   ├── search/            # (Phase 2) SearXNG, DuckDuckGo (+ post-MVP)
+│   │   ├── common.py          # (2.3) CHARS_PER_TOKEN_FALLBACK (2.0), ConnectionStatus
+│   │   ├── factory.py         # (2.6) construct providers from resolved settings
+│   │   ├── chat/              # (2.3) ChatProvider + OpenAI-compatible SSE (+ post-MVP)
+│   │   ├── embeddings/        # (2.4) EmbeddingProvider + OpenAI-compatible HTTP (+ post-MVP)
+│   │   ├── search/            # (2.5) SearchProvider + SearXNG + DuckDuckGo (+ post-MVP)
 │   │   └── vectorstore/       # (Phase 3) SQLiteVecStore; Qdrant later
 │   ├── api/
 │   │   ├── auth.py            # (1.1) login/logout; (1.2) first-run wizard API
@@ -100,12 +102,14 @@ LocalBachelor/
 │   │   ├── lang.py            # (1.3) lb_lang cookie switcher
 │   │   ├── theme.py           # (1.4) lb_theme cookie switcher
 │   │   ├── settings.py        # (1.4) minimal settings store; (2.1) full typed surface;
-│   │   │                      # (2.2) secret encrypt / keep / clear / re-enter state
-│   │   ├── settings_page.py   # (2.1) read-only settings page; (2.2) re-enter prompt
+│   │   │                      # (2.2) secret encrypt / keep / clear / re-enter state;
+│   │   │                      # (2.6) /defaults, DELETE /{key}, POST /test/{kind}
+│   │   ├── settings_page.py   # (2.1) settings page; (2.2) re-enter prompt;
+│   │   │                      # (2.6) editable pickers, admin defaults tab, Test buttons
 │   │   └── admin.py           # (1.5) create/deactivate users, reset passwords
 │   ├── i18n/                  # (1.3) en/uk catalogs, _(), locale resolution
 │   ├── templates/             # (1.2) setup; (1.4) base/login/home; (1.5) admin;
-│   │                          # Jinja2, single CSS, vanilla JS + HTMX + Alpine
+│   │                          # (2.1/2.6) settings; Jinja2, single CSS, vanilla JS
 │   └── static/                # (1.4) style.css (single CSS, theme variables)
 └── tests/                     # mirrors app/; the per-entity A≠B negative suites are
                                # mandatory (architecture §11)
@@ -119,18 +123,22 @@ LocalBachelor/
     ├── test_api_first_run.py  # (1.2) first-run wizard
     ├── test_i18n.py           # (1.3) en/uk catalogs, _(), switcher
     ├── test_pages.py          # (1.4) three-pane shell
-    ├── test_css.py            # (1.4) single CSS, light/dark theme variables
+    ├── test_css.py            # (1.4) single CSS, light/dark theme variables, i18n text
     ├── test_theme.py          # (1.4) lb_theme cookie, theme resolution
-     ├── test_api_settings.py   # (1.4) settings routes; (2.2) secret PUT semantics,
-     │                          # re-enter state, rotation script
+    ├── test_settings_registry.py # (2.1) typed registry validation + resolution
+    ├── test_api_settings.py   # (1.4/2.1/2.2/2.6) settings API, secrets, defaults,
+    │                          # provider Test endpoints, editable /settings UI
     ├── test_api_admin.py      # (1.5) admin user management
     ├── test_security_baseline.py # (1.6) cookie flags, CSRF middleware, LAN
     ├── test_repositories_users.py    # (1.7) A≠B negative suite: users
-     ├── test_repositories_settings.py # (1.7) A≠B negative suite: settings;
-     │                                # (2.2) Fernet at rest, reencryption
-     ├── test_core_secrets.py         # (2.2) Fernet derivation (pinned vector),
-     │                                # round-trip, token shape, decrypt-failure
-     └── test_isolation_convention.py  # (1.7) scoped base + owner_id + suite existence
+    ├── test_repositories_settings.py # (1.7) A≠B negative suite: settings;
+    │                                 # (2.2) Fernet at rest, reencryption
+    ├── test_core_secrets.py          # (2.2) Fernet derivation (pinned vector),
+    │                                 # round-trip, token shape, decrypt-failure
+    ├── test_providers_chat.py        # (2.3) ChatProvider SSE streaming + errors
+    ├── test_providers_embeddings.py  # (2.4) EmbeddingProvider prefixes/L2/dim check
+    ├── test_providers_search.py      # (2.5) SearchProvider SearXNG + DuckDuckGo
+    └── test_isolation_convention.py  # (1.7) scoped base + owner_id + suite existence
 ```
 
 Runtime data (gitignored): `data_dir/` holds the SQLite DB (WAL) and any
@@ -274,24 +282,34 @@ Python protocols in `app/providers/`; adapters are selected via settings.
 - `model_id`, `version` (if exposed)
 - `stream(messages, params) → AsyncIterator[StreamEvent]` — streaming is
   mandatory; `StreamEvent` = token delta or finish info
-- `estimate_tokens(text) → int` — **chat** tokenizer; if the provider
-  cannot count, a conservative char-based estimate (see Open decisions)
-- `test_connection() → ok/error`
+- `estimate_tokens(text) → int` — **chat** tokenizer; when the provider
+  cannot count, uses the conservative Cyrillic-safe fallback of **2.0
+  chars/token** (`ceil(len(text) / 2.0)`, `0` for empty; §17 item 2)
+- `test_connection() → ConnectionStatus` (probes `GET /models`, falling
+  back to a 1-token SSE stream probe when `/models` returns 404/405;
+  never raises)
 
 ### EmbeddingProvider
-See Embedding contract (section 5) — `model_id`, `dim`, `normalize`,
-`prefix_query`, `prefix_passage`, batched `embed(texts, kind)`,
-`estimate_tokens(text)`, `test_connection()`.
+See Embedding contract (section 5) — `model_id`, `dim`, `normalize`
+(`"l2"`), `prefix_query`, `prefix_passage`, `fingerprint`, batched
+`embed(texts, kind)`, `estimate_tokens(text)` (2.0 chars/token fallback),
+`test_connection() → ConnectionStatus` (runs a real `/embeddings` probe
+and verifies vector dimension; `dim=0` auto-detects).
 
 ### SearchProvider
-- `search(query, max_results) → list[SearchResult]`
+- `provider_name`, `search(query, max_results) → list[SearchResult]`,
+  `test_connection() → ConnectionStatus`
 - `SearchResult` schema (locked): `provider`, `title`, `url`, `snippet`,
   `published_at?`, `doc_type?`, `error?` (error carries a machine-readable
-  reason: timeout, blocked, provider_error, ...)
+  reason: `not_configured`, `timeout`, `blocked`, `rate_limited`,
+  `connection_error`, `invalid_response`, `provider_error`)
 - **Invariant: SearchResult ≠ Source.** Snippets NEVER enter chat
   context; only fetched + indexed sources do. Discovery results are
   candidates; "Add to sources" is an explicit per-card user action,
   never automatic.
+- Anti-bot / CAPTCHA pages (e.g. DuckDuckGo HTTP 202/403 or challenge
+  markup) are never bypassed — they are surfaced directly as
+  `error="blocked"`.
 
 ### VectorStore
 - `upsert(ids, vectors)`, `delete(ids)`, `knn(vector, k, filters)`, `count()`
@@ -549,7 +567,9 @@ HTMX calls pass the CSRF token.
 | `POST /api/discovery` | `{query}` → `list[SearchResult]` candidate cards |
 | `POST /api/discovery/add` | explicit per-card add → fetch+index job (never auto) |
 | `GET /api/notes` / `POST /api/notes` / `PATCH /api/notes/{id}` / `DELETE` | notes CRUD (owner-scoped) |
-| `GET /api/settings` / `PUT /api/settings` | per-user settings; masked keys; test buttons |
+| `GET /api/settings` / `PUT /api/settings` / `DELETE /api/settings/{key}` | per-user settings (admin-default fallback), masked keys, personal override reset |
+| `GET /api/settings/defaults` / `PUT /api/settings/defaults` | admin only: shared admin-default settings for all registered keys |
+| `POST /api/settings/test/{kind}` | probe `chat` / `embeddings` / `search` via `test_connection()` (supports unsaved form overrides; never echoes keys) |
 | `GET /api/admin/users` / `POST /api/admin/users` / `PATCH` | admin only: create, deactivate, reset password |
 | `GET /api/jobs` / `POST /api/jobs/{id}/cancel` | own jobs |
 | `GET /api/messages/{id}/export.md` / `GET /api/projects/{id}/export.bib` | export (Phase 7) |

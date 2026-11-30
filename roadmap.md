@@ -148,7 +148,7 @@ Tasks marked (post-MVP) may land after.
       full SearchResult schema incl. error reasons.
 - [x] 2.6 Settings UI: pickers, keys, endpoints, Test buttons; per-user
       with admin defaults fallback.
-- [ ] 2.7 Docs sync.
+- [x] 2.7 Docs sync.
 - [ ] 2.8 (post-MVP) Chat adapters: OpenAI, Anthropic, Google, OpenRouter.
 - [ ] 2.9 (post-MVP) Search adapters: Serper, Brave, Tavily.
 - [ ] 2.10 (post-MVP) In-process llama-cpp-python GGUF embedding loader.
