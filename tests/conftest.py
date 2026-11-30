@@ -52,11 +52,13 @@ def db_session(config_file):
     """
     from app.config import load_settings
     from app.db.engine import create_session_factory, init_engine
+    from app.db.vec import ensure_virtual_tables
     from app.models import Base
 
     settings = load_settings(config_file)
     engine = init_engine(settings)
     Base.metadata.create_all(engine)
+    ensure_virtual_tables(engine)
     session = create_session_factory(engine)()
     try:
         yield session

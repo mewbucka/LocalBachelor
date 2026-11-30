@@ -21,6 +21,9 @@ dependencies = [
     "pyyaml==6.0.3",
     "pydantic-settings==2.16.1",
     "pygments==2.21.0",
+    "sqlite-vec==0.1.9",
+    "pypdf==7.2.0",
+    "python-docx==1.2.0",
 ]
 
 [project.optional-dependencies]
@@ -61,3 +64,7 @@ extend-immutable-calls = ["fastapi.Depends", "fastapi.Form", "fastapi.Query"]
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-ra --strict-markers"
+
+[[tool.mypy.overrides]]
+module = ["sqlite_vec.*", "sqlite_vec", "docx.*", "docx", "trafilatura.*", "trafilatura"]
+ignore_missing_imports = true

@@ -156,7 +156,7 @@ Tasks marked (post-MVP) may land after.
 
 ## Phase 3 — Sources & ingestion
 
-- [ ] 3.1 Schema: projects, sources, chunks (parent_id, offsets, page,
+- [x] 3.1 Schema: projects, sources, chunks (parent_id, offsets, page,
       lang), full index metadata + index_version, vec0, FTS5, jobs
       (attempt_id, state machine columns).
 - [ ] 3.2 Project CRUD API + left pane UI.

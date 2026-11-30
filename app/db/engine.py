@@ -16,16 +16,18 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
+from app.db.vec import load_sqlite_vec
 
 BUSY_TIMEOUT_MS = 5000
 
 
 def build_engine(url: str) -> Engine:
-    """Create a SQLite engine with WAL + busy_timeout + foreign_keys.
+    """Create a SQLite engine with WAL + busy_timeout + foreign_keys + sqlite-vec.
 
-    PRAGMAs are applied to every new connection via the ``connect`` event:
-    journal_mode=WAL persists in the file, busy_timeout and foreign_keys
-    are per-connection. The first connection is forced so WAL mode is set
+    PRAGMAs and the sqlite-vec extension are applied to every new connection
+    via the ``connect`` event: journal_mode=WAL persists in the file, while
+    busy_timeout, foreign_keys, and loadable extensions are per-connection.
+    The first connection is forced so WAL mode and sqlite-vec are verified
     immediately, before any schema work.
     """
     engine = create_engine(
@@ -41,6 +43,7 @@ def build_engine(url: str) -> Engine:
         cursor.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()
+        load_sqlite_vec(dbapi_connection)
 
     with engine.connect():
         pass
