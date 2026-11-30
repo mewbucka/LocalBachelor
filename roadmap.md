@@ -139,7 +139,7 @@ Tasks marked (post-MVP) may land after.
 - [x] 2.1 DB settings store (typed, defaults) + Settings page skeleton.
 - [x] 2.2 Secrets: Fernet on settings_key; masked inputs; optional key
       storage; README: storage/loss/rotation procedure.
-- [ ] 2.3 Chat provider interface + generic OpenAI-compatible adapter
+- [x] 2.3 Chat provider interface + generic OpenAI-compatible adapter
       (streaming, test_connection).
 - [ ] 2.4 Embedding provider interface + OpenAI-compatible HTTP adapter
       (prefixes, normalize, dim check) + README recipe: serve any GGUF

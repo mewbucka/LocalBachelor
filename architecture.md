@@ -788,9 +788,15 @@ section above.
 
 1. **Default prompt context budget** (chat tokens) — pick once the
    target chat model's context window is known (before Phase 5).
-2. **Conservative token-estimation fallback** (chars-per-token factor
-   for chat and embedding tokenizers when the provider cannot count) —
-   pick in Phase 2.
+2. **Conservative token-estimation fallback** — RESOLVED (task 2.3).
+   When a chat or embedding provider does not expose a native tokenizer,
+   `estimate_tokens(text)` uses a conservative, Cyrillic-safe fallback of
+   **2.0 chars/token** (`0` for empty string, `ceil(len(text) / 2.0)`
+   otherwise; implemented in `app/providers/common.py`). Standard BPE and
+   SentencePiece tokenizers average ~3.5–4 chars/token on English but often
+   ~1.5–2.5 chars/token on Ukrainian/Cyrillic text; using 2.0 avoids
+   silently overflowing prompt context budgets and embedding chunk token
+   limits on Ukrainian documents. **Status:** RESOLVED.
 3. **FTS5 tokenizer for uk/en text** — `unicode61` by default; ICU
    variant if the server SQLite build supports it; decide via the 0.6
    probe and Phase 4 eval runs.
