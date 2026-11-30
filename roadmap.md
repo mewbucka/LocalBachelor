@@ -162,7 +162,7 @@ Tasks marked (post-MVP) may land after.
 - [x] 3.2 Project CRUD API + left pane UI.
 - [x] 3.3 Extractors PDF/DOCX/MD/TXT + HTML/URL via trafilatura WITH fetch
       guard (locked rules).
-- [ ] 3.4 Chunker: token recursive + heading-aware; settings-driven;
+- [x] 3.4 Chunker: token recursive + heading-aware; settings-driven;
       parent links + char/token offsets.
 - [ ] 3.5 Ingestion worker: queue, claim tokens, attempt_id, max_retries,
       statuses, cancel, startup reclaim; test: kill mid-indexing → correct
