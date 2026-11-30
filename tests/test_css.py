@@ -190,3 +190,13 @@ def test_home_page_visible_text_in_catalog(client):
 def test_home_page_uk_visible_text_in_catalog(client):
     client.post("/api/auth/login", json={"username": "petr", "password": "petr-pass"})
     _assert_visible_text_in_catalog(client, "/")
+
+
+def test_settings_page_visible_text_in_catalog(client):
+    client.post("/api/auth/login", json={"username": "alice", "password": "alice-pass"})
+    _assert_visible_text_in_catalog(client, "/settings")
+
+
+def test_settings_page_uk_visible_text_in_catalog(client):
+    client.post("/api/auth/login", json={"username": "petr", "password": "petr-pass"})
+    _assert_visible_text_in_catalog(client, "/settings")

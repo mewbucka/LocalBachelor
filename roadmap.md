@@ -146,7 +146,7 @@ Tasks marked (post-MVP) may land after.
       embedding via `llama-server --embedding`.
 - [x] 2.5 Search provider interface + SearXNG + DuckDuckGo adapters with
       full SearchResult schema incl. error reasons.
-- [ ] 2.6 Settings UI: pickers, keys, endpoints, Test buttons; per-user
+- [x] 2.6 Settings UI: pickers, keys, endpoints, Test buttons; per-user
       with admin defaults fallback.
 - [ ] 2.7 Docs sync.
 - [ ] 2.8 (post-MVP) Chat adapters: OpenAI, Anthropic, Google, OpenRouter.

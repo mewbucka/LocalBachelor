@@ -26,6 +26,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -414,8 +415,14 @@ def test_settings_page_signed_in_renders_sections(page_client):
     assert "API key" in html
     # a fresh user resolves every key to the code default -> the "Default" badge
     assert "Default" in html
-    # the read-only hint is shown
-    assert "read-only" in html
+    # editable controls, Save and Test buttons are present (task 2.6)
+    assert 'data-test-kind="chat"' in html
+    assert 'data-test-kind="embeddings"' in html
+    assert 'data-test-kind="search"' in html
+    assert "Save" in html
+    assert "Test connection" in html
+    # non-admin does not see admin-defaults scope tab
+    assert "/settings?scope=admin_default" not in html
 
 
 def test_settings_page_renders_in_uk(page_client):
@@ -670,3 +677,291 @@ def test_rotation_script_reencrypts_stored_key(tmp_path, base_values):
     finally:
         session.close()
         new_app.state.engine.dispose()
+
+
+# -- task 2.6: admin defaults, reset fallback, editable UI, test buttons ------
+
+
+def _login(test_client: TestClient, username: str, password: str) -> str:
+    """Switch sessions cleanly and return the fresh CSRF token."""
+    test_client.cookies.clear()
+    resp = test_client.post(
+        "/api/auth/login", json={"username": username, "password": password}
+    )
+    assert resp.status_code == 200, resp.text
+    return test_client.cookies[CSRF_COOKIE]
+
+
+def test_admin_defaults_endpoints_auth_and_csrf(client):
+    assert client.get("/api/settings/defaults").status_code == 401
+    assert client.put("/api/settings/defaults", json={"chat_model_id": "m"}).status_code == 401
+
+    alice_csrf = _login(client, "alice", "alice-pass")
+    assert client.get("/api/settings/defaults").status_code == 403
+    assert (
+        client.put(
+            "/api/settings/defaults",
+            json={"chat_model_id": "m"},
+            headers={"X-CSRF-Token": alice_csrf},
+        ).status_code
+        == 403
+    )
+
+    _login(client, "admin", "admin-pass")
+    # Missing CSRF token -> 403
+    assert client.put("/api/settings/defaults", json={"chat_model_id": "m"}).status_code == 403
+
+
+def test_admin_defaults_fallback_and_personal_reset(client):
+    # Admin publishes shared defaults (including an encrypted secret).
+    admin_csrf = _login(client, "admin", "admin-pass")
+    put = client.put(
+        "/api/settings/defaults",
+        json={
+            "chat_base_url": "http://127.0.0.1:8080/v1",
+            "chat_model_id": "qwen-default",
+            "chat_api_key": "sk-shared-default",
+            "top_k": 7,
+        },
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert put.status_code == 200
+    assert put.json()["chat_api_key"] == "***"
+    assert "sk-shared-default" not in put.text
+
+    defaults = client.get("/api/settings/defaults").json()
+    assert defaults["chat_model_id"] == {"value": "qwen-default", "source": "admin_default"}
+    assert defaults["chat_api_key"] == {"value": "***", "source": "admin_default"}
+
+    # Alice inherits admin defaults.
+    alice_csrf = _login(client, "alice", "alice-pass")
+    effective = client.get("/api/settings").json()
+    assert effective["chat_model_id"] == {"value": "qwen-default", "source": "admin_default"}
+    assert effective["chat_api_key"] == {"value": "***", "source": "admin_default"}
+    assert effective["top_k"] == {"value": 7, "source": "admin_default"}
+
+    # Alice overrides chat_model_id personally.
+    ov = client.put(
+        "/api/settings",
+        json={"chat_model_id": "qwen-alice"},
+        headers={"X-CSRF-Token": alice_csrf},
+    )
+    assert ov.status_code == 200
+    assert client.get("/api/settings").json()["chat_model_id"] == {
+        "value": "qwen-alice",
+        "source": "own",
+    }
+
+    # Alice resets her personal override -> falls back to admin_default.
+    # Missing CSRF -> 403 first.
+    assert client.delete("/api/settings/chat_model_id").status_code == 403
+    reset = client.delete(
+        "/api/settings/chat_model_id",
+        headers={"X-CSRF-Token": alice_csrf},
+    )
+    assert reset.status_code == 200
+    assert reset.json() == {
+        "key": "chat_model_id",
+        "value": "qwen-default",
+        "source": "admin_default",
+    }
+
+    # Non-personal or unknown keys cannot be deleted via personal reset.
+    assert (
+        client.delete(
+            "/api/settings/chunk_target_tokens", headers={"X-CSRF-Token": alice_csrf}
+        ).status_code
+        == 403
+    )
+    assert (
+        client.delete("/api/settings/bogus", headers={"X-CSRF-Token": alice_csrf}).status_code
+        == 422
+    )
+
+
+def test_settings_page_admin_scope_and_controls(page_client):
+    _login(page_client, "admin", "admin-pass")
+    personal_html = page_client.get("/settings").text
+    assert "/settings?scope=admin_default" in personal_html
+    assert 'data-save-endpoint="/api/settings"' in personal_html
+    assert 'href="/admin"' in personal_html
+
+    defaults_html = page_client.get("/settings?scope=admin_default").text
+    assert 'data-save-endpoint="/api/settings/defaults"' in defaults_html
+    assert 'data-scope="admin_default"' in defaults_html
+
+
+def test_provider_test_endpoint_auth_csrf_and_validation(client):
+    assert client.post("/api/settings/test/chat", json={}).status_code == 401
+
+    csrf = _login(client, "alice", "alice-pass")
+    assert client.post("/api/settings/test/chat", json={}).status_code == 403
+    assert (
+        client.post("/api/settings/test/unknown", json={}, headers={"X-CSRF-Token": csrf})
+        .status_code
+        == 404
+    )
+    assert (
+        client.post(
+            "/api/settings/test/chat",
+            json={"scope": "admin_default"},
+            headers={"X-CSRF-Token": csrf},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/settings/test/chat",
+            json={"searxng_url": "http://wrong-section"},
+            headers={"X-CSRF-Token": csrf},
+        ).status_code
+        == 422
+    )
+
+
+def test_provider_test_chat_uses_effective_decrypted_secret_and_overrides(client, app):
+    seen_auth: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_auth.append(request.headers.get("authorization"))
+        return httpx.Response(200, json={"data": [{"id": "qwen-27b"}]})
+
+    app.state.provider_transport = httpx.MockTransport(handler)
+
+    # Admin configures shared defaults including a secret key.
+    admin_csrf = _login(client, "admin", "admin-pass")
+    client.put(
+        "/api/settings/defaults",
+        json={
+            "chat_base_url": "http://127.0.0.1:8080/v1",
+            "chat_model_id": "qwen-27b",
+            "chat_api_key": "sk-inherited-chat",
+        },
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+
+    # Alice tests with empty body -> uses inherited admin defaults & decrypted key.
+    alice_csrf = _login(client, "alice", "alice-pass")
+    resp = client.post(
+        "/api/settings/test/chat",
+        json={"chat_api_key": ""},
+        headers={"X-CSRF-Token": alice_csrf},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is True
+    assert data["message"] == "Connection successful"
+    assert "sk-inherited-chat" not in resp.text
+    assert seen_auth[-1] == "Bearer sk-inherited-chat"
+
+    # Unsaved override with CLEAR_TOKEN sends no Authorization header and does not persist.
+    resp_clear = client.post(
+        "/api/settings/test/chat",
+        json={"chat_model_id": "missing-model", "chat_api_key": CLEAR_TOKEN},
+        headers={"X-CSRF-Token": alice_csrf},
+    )
+    assert resp_clear.status_code == 200
+    assert resp_clear.json()["ok"] is False
+    assert resp_clear.json()["error"] == "model_not_found"
+    assert seen_auth[-1] is None
+    # Stored model is still the inherited default.
+    assert client.get("/api/settings").json()["chat_model_id"]["value"] == "qwen-27b"
+
+
+def test_provider_test_chat_tenant_isolation(client, app):
+    """User A's personal API key must never leak into User B's test call."""
+    seen_auth: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_auth.append(request.headers.get("authorization"))
+        return httpx.Response(200, json={"data": [{"id": "m"}]})
+
+    app.state.provider_transport = httpx.MockTransport(handler)
+
+    # Admin stores a PERSONAL key (not admin default).
+    admin_csrf = _login(client, "admin", "admin-pass")
+    client.put(
+        "/api/settings",
+        json={"chat_api_key": "sk-admin-personal"},
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+
+    # Alice tests chat with her own URL/model; she must NOT get admin's personal key.
+    alice_csrf = _login(client, "alice", "alice-pass")
+    resp = client.post(
+        "/api/settings/test/chat",
+        json={"chat_base_url": "http://127.0.0.1:8080/v1", "chat_model_id": "m"},
+        headers={"X-CSRF-Token": alice_csrf},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["ok"] is True
+    assert seen_auth == [None]
+
+
+def test_provider_test_embeddings_dim_detect_and_mismatch(client, app):
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1.0, 2.0, 3.0, 4.0]}]})
+
+    app.state.provider_transport = httpx.MockTransport(handler)
+    csrf = _login(client, "alice", "alice-pass")
+
+    ok = client.post(
+        "/api/settings/test/embeddings",
+        json={
+            "embedding_base_url": "http://127.0.0.1:8081/v1",
+            "embedding_model_id": "bge-m3.gguf",
+            "embedding_dim": 0,
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert ok.status_code == 200
+    assert ok.json()["ok"] is True
+    assert ok.json()["dim"] == 4
+
+    mismatch = client.post(
+        "/api/settings/test/embeddings",
+        json={
+            "embedding_base_url": "http://127.0.0.1:8081/v1",
+            "embedding_model_id": "bge-m3.gguf",
+            "embedding_dim": 768,
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert mismatch.status_code == 200
+    assert mismatch.json()["ok"] is False
+    assert mismatch.json()["error"] == "dim_mismatch"
+    assert mismatch.json()["dim"] == 4
+
+
+def test_provider_test_search_duckduckgo_and_searxng_localized(page_client, page_app):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "/search" in request.url.path:
+            return httpx.Response(
+                200,
+                json={"results": [{"title": "T", "url": "https://example.org", "content": "S"}]},
+            )
+        return httpx.Response(202, text="<html>challenge</html>")
+
+    page_app.state.provider_transport = httpx.MockTransport(handler)
+
+    # Petr uses Ukrainian locale (uk).
+    csrf = _login(page_client, "petr", "petr-pass")
+
+    ddg = page_client.post(
+        "/api/settings/test/search",
+        json={"search_provider": "duckduckgo"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert ddg.status_code == 200
+    assert ddg.json()["ok"] is False
+    assert ddg.json()["error"] == "blocked"
+    assert ddg.json()["message"] == "Запит заблоковано провайдером"
+
+    sx = page_client.post(
+        "/api/settings/test/search",
+        json={"search_provider": "searxng", "searxng_url": "http://127.0.0.1:8888"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert sx.status_code == 200
+    assert sx.json()["ok"] is True
+    assert sx.json()["message"] == "З'єднання успішне"

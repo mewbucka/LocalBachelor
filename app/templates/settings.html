@@ -1,35 +1,325 @@
 {#-
-  The settings page (roadmap 2.1).
+  The editable settings page (roadmap 2.1, 2.2, 2.6).
 
-  The read-only skeleton: every registered key, grouped by section (Chat /
-  Embeddings / Search / Ingestion / UI), showing its effective value with a
-  source badge (own / admin-default / code-default). The inputs are disabled —
-  editing lands in task 2.6. Every static string is a catalog lookup (_());
-  the displayed values are data (numbers, masked secrets, "not set").
+  Grouped by section (Chat / Embeddings / Search / Ingestion / Interface),
+  showing every registered key with its effective value, source badge (own /
+  admin-default / code-default), provider pickers, masked API keys (task 2.2
+  keep / clear / re-enter semantics), Save buttons, and live Test Connection
+  buttons calling each provider's test_connection(). All mutating requests send
+  X-CSRF-Token read from lb_csrf (window._csrfToken()); all visible text comes
+  from the i18n catalog (_() / window._()).
 -#}
 {% extends "base.html" %}
 
 {% block title %}{{ _("settings.title") }}{% endblock %}
 
 {% block content %}
-<div class="lb-settings">
+<div class="lb-settings"
+     data-scope="{{ scope }}"
+     data-save-endpoint="{{ save_endpoint }}"
+     data-clear-token="{{ clear_token }}">
   <h1>{{ _("settings.title") }}</h1>
-  <p class="lb-settings-hint">{{ _("settings.read_only_hint") }}</p>
+
+  {% if is_admin %}
+  <nav class="lb-settings-tabs" aria-label="{{ _('settings.title') }}">
+    <a class="lb-toggle-btn" href="/settings"
+       aria-pressed="{{ 'true' if scope == 'personal' else 'false' }}">
+      {{ _("settings.scope.personal") }}
+    </a>
+    <a class="lb-toggle-btn" href="/settings?scope=admin_default"
+       aria-pressed="{{ 'true' if scope == 'admin_default' else 'false' }}">
+      {{ _("settings.scope.admin_default") }}
+    </a>
+  </nav>
+  {% endif %}
+
+  <p class="lb-settings-hint">
+    {% if scope == "admin_default" %}
+    {{ _("settings.admin_defaults_hint") }}
+    {% else %}
+    {{ _("settings.page_hint") }}
+    {% endif %}
+  </p>
 
   {% for section in sections %}
-  <section class="lb-settings-section">
+  <section class="lb-settings-section" data-section="{{ section.key }}">
     <h2>{{ section.title }}</h2>
-    {% for item in section.rows %}
-    <div class="lb-setting-row">
-      <label class="lb-setting-label" for="setting-{{ item.key }}">{{ item.label }}</label>
-      <div class="lb-setting-field">
-        <input class="lb-setting-input" id="setting-{{ item.key }}" type="text"
-               value="{{ item.display }}" disabled aria-disabled="true">
-        <span class="lb-setting-badge lb-source-{{ item.source }}">{{ item.source_label }}</span>
+    <form class="lb-settings-form" data-section-form="{{ section.key }}">
+      {% if section.provider_picker %}
+      <div class="lb-setting-row">
+        <label class="lb-setting-label" for="{{ section.provider_picker.id }}">
+          {{ section.provider_picker.label }}
+        </label>
+        <div class="lb-setting-field">
+          <select class="lb-setting-input" id="{{ section.provider_picker.id }}">
+            <option value="{{ section.provider_picker.value }}" selected>
+              {{ section.provider_picker.option_label }}
+            </option>
+          </select>
+        </div>
       </div>
-    </div>
-    {% endfor %}
+      {% endif %}
+
+      {% for item in section.rows %}
+      <div class="lb-setting-row" data-key="{{ item.key }}">
+        <div class="lb-setting-meta">
+          <label class="lb-setting-label" for="setting-{{ item.key }}">{{ item.label }}</label>
+          {% if item.secret and item.secret_stored and not item.re_enter %}
+          <span class="lb-setting-subhint">{{ _("settings.key_stored_hint") }}</span>
+          {% endif %}
+          {% if item.re_enter %}
+          <p class="lb-setting-warning" role="alert">{{ _("settings.re_enter_required") }}</p>
+          {% endif %}
+        </div>
+        <div class="lb-setting-field">
+          {% if item.input_type == "select" %}
+          <select class="lb-setting-input"
+                  id="setting-{{ item.key }}"
+                  name="{{ item.key }}"
+                  data-setting-key="{{ item.key }}"
+                  data-setting-type="enum"
+                  {% if not item.editable %}disabled aria-disabled="true"{% endif %}>
+            {% for opt in item.options %}
+            <option value="{{ opt.value }}"{% if opt.value == item.value %} selected{% endif %}>
+              {{ opt.label }}
+            </option>
+            {% endfor %}
+          </select>
+          {% elif item.input_type == "number" %}
+          <input class="lb-setting-input"
+                 id="setting-{{ item.key }}"
+                 name="{{ item.key }}"
+                 type="number"
+                 value="{{ item.value }}"
+                 {% if item.min is not none %}min="{{ item.min }}"{% endif %}
+                 {% if item.max is not none %}max="{{ item.max }}"{% endif %}
+                 data-setting-key="{{ item.key }}"
+                 data-setting-type="int"
+                 {% if not item.editable %}disabled aria-disabled="true"{% endif %}>
+          {% elif item.input_type == "password" %}
+          <input class="lb-setting-input"
+                 id="setting-{{ item.key }}"
+                 name="{{ item.key }}"
+                 type="password"
+                 autocomplete="new-password"
+                 value=""
+                 placeholder="{{ item.placeholder }}"
+                 data-setting-key="{{ item.key }}"
+                 data-setting-type="secret"
+                 {% if not item.editable %}disabled aria-disabled="true"{% endif %}>
+          {% else %}
+          <input class="lb-setting-input"
+                 id="setting-{{ item.key }}"
+                 name="{{ item.key }}"
+                 type="{{ item.input_type }}"
+                 value="{{ item.value }}"
+                 data-setting-key="{{ item.key }}"
+                 data-setting-type="str"
+                 {% if not item.editable %}disabled aria-disabled="true"{% endif %}>
+          {% endif %}
+
+          <span class="lb-setting-badge lb-source-{{ item.source }}">{{ item.source_label }}</span>
+
+          {% if item.can_clear_secret %}
+          <button type="button" class="lb-btn lb-btn-danger lb-clear-secret-btn"
+                  data-clear-key="{{ item.key }}">
+            {{ _("settings.clear_key") }}
+          </button>
+          {% endif %}
+
+          {% if item.can_reset %}
+          <button type="button" class="lb-btn lb-reset-setting-btn"
+                  data-reset-key="{{ item.key }}">
+            {{ _("settings.reset_default") }}
+          </button>
+          {% endif %}
+        </div>
+      </div>
+      {% endfor %}
+
+      {% if not section.editable %}
+      <p class="lb-settings-admin-note">{{ _("settings.admin_only_hint") }}</p>
+      {% endif %}
+
+      {% if section.editable or section.testable %}
+      <div class="lb-settings-actions">
+        {% if section.editable %}
+        <button type="submit" class="lb-btn lb-btn-primary lb-save-section-btn">
+          {{ _("settings.save") }}
+        </button>
+        {% endif %}
+        {% if section.testable %}
+        <button type="button" class="lb-btn lb-test-provider-btn"
+                data-test-kind="{{ section.key }}">
+          {{ _("settings.test") }}
+        </button>
+        {% endif %}
+        <span class="lb-settings-status" data-section-status="{{ section.key }}" role="status" aria-live="polite"></span>
+      </div>
+      {% endif %}
+    </form>
   </section>
   {% endfor %}
 </div>
+
+<script>
+  (function () {
+    var root = document.querySelector(".lb-settings");
+    if (!root) return;
+    var scope = root.dataset.scope || "personal";
+    var saveEndpoint = root.dataset.saveEndpoint || "/api/settings";
+    var clearToken = root.dataset.clearToken || "__clear__";
+
+    function collectSectionPayload(form) {
+      var payload = {};
+      form.querySelectorAll("[data-setting-key]").forEach(function (el) {
+        if (el.disabled) return;
+        var key = el.dataset.settingKey;
+        var kind = el.dataset.settingType;
+        if (kind === "int") {
+          var parsed = parseInt(el.value, 10);
+          payload[key] = Number.isNaN(parsed) ? el.value : parsed;
+        } else {
+          payload[key] = el.value;
+        }
+      });
+      return payload;
+    }
+
+    function setStatus(sectionKey, text, state) {
+      var statusEl = root.querySelector('[data-section-status="' + sectionKey + '"]');
+      if (!statusEl) return;
+      statusEl.textContent = text;
+      statusEl.className = "lb-settings-status" + (state ? " lb-status-" + state : "");
+    }
+
+    root.querySelectorAll(".lb-settings-form").forEach(function (form) {
+      form.addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        var sectionKey = form.dataset.sectionForm;
+        var payload = collectSectionPayload(form);
+        if (Object.keys(payload).length === 0) return;
+        setStatus(sectionKey, window._("settings.saving"), "");
+        fetch(saveEndpoint, {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": window._csrfToken()
+          },
+          body: JSON.stringify(payload)
+        })
+          .then(function (res) {
+            return res.json().catch(function () { return {}; }).then(function (data) {
+              return { ok: res.ok, data: data };
+            });
+          })
+          .then(function (result) {
+            if (result.ok) {
+              setStatus(sectionKey, window._("settings.saved"), "ok");
+              window.location.reload();
+            } else {
+              var msg = (result.data && result.data.detail) || window._("settings.save_error");
+              setStatus(sectionKey, msg, "error");
+            }
+          })
+          .catch(function () {
+            setStatus(sectionKey, window._("settings.save_error"), "error");
+          });
+      });
+    });
+
+    root.querySelectorAll(".lb-clear-secret-btn").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var key = btn.dataset.clearKey;
+        var section = btn.closest("[data-section]");
+        var sectionKey = section ? section.dataset.section : "";
+        var payload = {};
+        payload[key] = clearToken;
+        setStatus(sectionKey, window._("settings.saving"), "");
+        fetch(saveEndpoint, {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": window._csrfToken()
+          },
+          body: JSON.stringify(payload)
+        }).then(function (res) {
+          if (res.ok) {
+            window.location.reload();
+          } else {
+            setStatus(sectionKey, window._("settings.save_error"), "error");
+          }
+        }).catch(function () {
+          setStatus(sectionKey, window._("settings.save_error"), "error");
+        });
+      });
+    });
+
+    root.querySelectorAll(".lb-reset-setting-btn").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var key = btn.dataset.resetKey;
+        var section = btn.closest("[data-section]");
+        var sectionKey = section ? section.dataset.section : "";
+        setStatus(sectionKey, window._("settings.saving"), "");
+        fetch("/api/settings/" + encodeURIComponent(key), {
+          method: "DELETE",
+          headers: {
+            "X-CSRF-Token": window._csrfToken()
+          }
+        }).then(function (res) {
+          if (res.ok) {
+            window.location.reload();
+          } else {
+            setStatus(sectionKey, window._("settings.save_error"), "error");
+          }
+        }).catch(function () {
+          setStatus(sectionKey, window._("settings.save_error"), "error");
+        });
+      });
+    });
+
+    root.querySelectorAll(".lb-test-provider-btn").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var kind = btn.dataset.testKind;
+        var form = btn.closest("form");
+        var payload = form ? collectSectionPayload(form) : {};
+        payload.scope = scope;
+        setStatus(kind, window._("settings.testing"), "");
+        fetch("/api/settings/test/" + encodeURIComponent(kind), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": window._csrfToken()
+          },
+          body: JSON.stringify(payload)
+        })
+          .then(function (res) {
+            return res.json().catch(function () { return {}; }).then(function (data) {
+              return { httpOk: res.ok, data: data };
+            });
+          })
+          .then(function (result) {
+            if (result.httpOk && result.data && result.data.ok) {
+              var msg = result.data.message || window._("settings.test.ok");
+              if (result.data.dim) {
+                msg += " (dim=" + result.data.dim + ")";
+              }
+              setStatus(kind, msg, "ok");
+            } else {
+              var errMsg =
+                (result.data && (result.data.message || result.data.detail)) ||
+                window._("settings.test.failed");
+              if (result.data && result.data.detail && result.data.detail !== errMsg && result.data.message) {
+                errMsg += ": " + result.data.detail;
+              }
+              setStatus(kind, errMsg, "error");
+            }
+          })
+          .catch(function () {
+            setStatus(kind, window._("settings.test.failed"), "error");
+          });
+      });
+    });
+  })();
+</script>
 {% endblock %}

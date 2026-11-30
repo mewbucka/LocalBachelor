@@ -1,11 +1,11 @@
-"""The /settings page (roadmap 2.1).
+"""The /settings page (roadmap 2.1, 2.6).
 
-The read-only settings skeleton: every registered key, grouped by section
-(Chat / Embeddings / Search / Ingestion / UI), showing its effective value with
-a source badge (own / admin-default / code-default). The inputs are disabled —
-editing lands in task 2.6. Anonymous visitors are sent to the login page, or to
-the setup wizard on a fresh (no-user) instance, mirroring ``/`` in
-``app/api/pages.py``.
+Renders the editable settings UI grouped by section (Chat / Embeddings /
+Search / Ingestion / Interface), showing every registered key with its
+effective value, source badge (own / admin-default / code-default), provider
+pickers, masked API keys with keep/clear/re-enter semantics, and Test
+Connection buttons. Admins can toggle between their personal settings and
+shared admin defaults (``?scope=admin_default``).
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.api.settings import _effective_entries, _secrets
 from app.core.auth import get_current_user
 from app.core.settings_registry import (
+    CLEAR_TOKEN,
     MASKED,
     SECTION_ORDER,
     SETTING_SPECS,
@@ -31,57 +32,129 @@ from app.repositories.users import UserRepository
 
 router = APIRouter(tags=["settings-page"])
 
+#: Sections that expose a Test Connection button (task 2.6).
+_TESTABLE_SECTIONS: frozenset[str] = frozenset({"chat", "embeddings", "search"})
 
-def _display_value(
-    spec: SettingSpec, value: object, locale: str, *, re_enter: bool = False
-) -> str:
-    """The human-readable value shown in the row (secret-safe)."""
+#: Sections with a single local-first adapter picker in MVP (post-MVP adds more).
+_STATIC_PROVIDER_PICKERS: dict[str, tuple[str, str]] = {
+    "chat": ("settings.chat_provider", "openai_compatible"),
+    "embeddings": ("settings.embedding_provider", "openai_compatible"),
+}
+
+
+def _input_type(spec: SettingSpec) -> str:
     if spec.secret:
-        if re_enter:
-            # Stored but undecryptable (settings_key lost/rotated, task
-            # 2.2): the localized re-enter prompt replaces the value —
-            # the ciphertext is never shown.
-            return translate("settings.re_enter_required", locale)
-        # ``value`` is already masked (MASKED) or None from ``_effective_entries``.
-        return MASKED if value == MASKED else translate("settings.not_set", locale)
-    if value is None or value == "":
-        return translate("settings.not_set", locale)
+        return "password"
     if spec.type == "enum":
-        return translate(f"settings.enum.{spec.name}.{value}", locale)
-    return str(value)
+        return "select"
+    if spec.type == "int":
+        return "number"
+    if spec.name.endswith("_url"):
+        return "url"
+    return "text"
 
 
 def _build_sections(
-    entries: dict[str, dict[str, object]], locale: str
+    entries: dict[str, dict[str, object]],
+    locale: str,
+    *,
+    is_admin: bool,
+    scope: str,
 ) -> list[dict[str, object]]:
-    """Group the effective entries into page sections with localized labels."""
+    """Group effective entries into editable page sections with localized labels."""
     sections: list[dict[str, object]] = []
     for section in SECTION_ORDER:
-        # Key is "rows", not "items": Jinja2 resolves ``section.items`` to the
-        # dict's built-in ``.items`` method (attribute lookup wins), which is not
-        # iterable and would crash the template. A non-colliding name avoids it.
         rows: list[dict[str, object]] = []
+        section_editable = False
         for key in keys_in_section(section):
             spec = SETTING_SPECS[key]
             entry = entries[key]
             source = str(entry["source"])
             value = entry["value"]
             re_enter = entry.get("re_enter_required") is True
+            editable = is_admin or spec.scope == "personal"
+            if editable:
+                section_editable = True
+
+            is_secret_stored = spec.secret and value == MASKED
+            raw_value = "" if spec.secret else ("" if value is None else str(value))
+            if spec.secret:
+                placeholder = (
+                    MASKED
+                    if is_secret_stored
+                    else translate("settings.not_set", locale)
+                )
+            else:
+                placeholder = ""
+
+            options = (
+                [
+                    {
+                        "value": opt,
+                        "label": translate(f"settings.enum.{spec.name}.{opt}", locale),
+                    }
+                    for opt in spec.enum_values
+                ]
+                if spec.type == "enum"
+                else []
+            )
+
+            can_clear_secret = (
+                spec.secret
+                and editable
+                and (
+                    (scope == "personal" and source == "own")
+                    or (scope == "admin_default" and source == "admin_default")
+                )
+            )
+            can_reset = (
+                not spec.secret
+                and scope == "personal"
+                and spec.scope == "personal"
+                and source == "own"
+            )
+
             rows.append(
                 {
                     "key": key,
                     "label": translate(f"settings.{key}", locale),
-                    "display": _display_value(spec, value, locale, re_enter=re_enter),
+                    "input_type": _input_type(spec),
+                    "value": raw_value,
+                    "placeholder": placeholder,
+                    "min": spec.min,
+                    "max": spec.max,
+                    "options": options,
+                    "secret": spec.secret,
+                    "secret_stored": is_secret_stored,
+                    "re_enter": re_enter,
+                    "editable": editable,
+                    "can_clear_secret": can_clear_secret,
+                    "can_reset": can_reset,
                     "source": source,
                     "source_label": translate(f"settings.source.{source}", locale),
-                    "re_enter": re_enter,
                 }
             )
+
+        picker_info = _STATIC_PROVIDER_PICKERS.get(section)
+        provider_picker = (
+            {
+                "id": f"setting-{section}-provider",
+                "label": translate(picker_info[0], locale),
+                "value": picker_info[1],
+                "option_label": translate(f"settings.provider.{picker_info[1]}", locale),
+            }
+            if picker_info is not None
+            else None
+        )
+
         sections.append(
             {
                 "key": section,
                 "title": translate(f"settings.section.{section}", locale),
                 "rows": rows,
+                "editable": section_editable,
+                "testable": section in _TESTABLE_SECTIONS,
+                "provider_picker": provider_picker,
             }
         )
     return sections
@@ -90,19 +163,35 @@ def _build_sections(
 @router.get("/settings")
 def settings_page(
     request: Request,
+    scope: str = "personal",
     db: Session = Depends(get_db),
     user: User | None = Depends(get_current_user),
 ) -> Response:
     if user is None:
-        # Fresh instance (no users) goes to the setup wizard; otherwise login.
         if UserRepository(db, None).count() == 0:
             return RedirectResponse("/setup", status_code=303)
         return RedirectResponse("/login", status_code=303)
+
+    is_admin = user.role == "admin"
+    effective_scope = "admin_default" if is_admin and scope == "admin_default" else "personal"
     locale = request_locale(request)
-    sections = _build_sections(_effective_entries(user, db, _secrets(request)), locale)
+    entries = _effective_entries(user, db, _secrets(request), scope=effective_scope)
+    sections = _build_sections(entries, locale, is_admin=is_admin, scope=effective_scope)
+
     templates: Jinja2Templates = request.app.state.templates
     return templates.TemplateResponse(
         request=request,
         name="settings.html",
-        context={"sections": sections},
+        context={
+            "sections": sections,
+            "is_admin": is_admin,
+            "scope": effective_scope,
+            "save_endpoint": (
+                "/api/settings/defaults"
+                if effective_scope == "admin_default"
+                else "/api/settings"
+            ),
+            "clear_token": CLEAR_TOKEN,
+            "masked_token": MASKED,
+        },
     )
