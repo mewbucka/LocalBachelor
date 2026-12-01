@@ -385,7 +385,7 @@ reserved for v2.
 ### Retrieval
 | param | default | notes |
 |---|---|---|
-| fusion | hybrid BM25 (FTS5) + vector (cosine) → RRF | `k = 60` (Open decision: tune via eval runs) |
+| fusion | hybrid BM25 (FTS5) + vector (cosine) → RRF | `k = 60` (resolved Open Decision #6; tunable via eval runs) |
 | candidates | 10 → 5 | top-10 fused → top-5 final |
 | dedupe | by parent | one representative per parent chunk |
 | active-version filter | always | join `sources.active_index_version = chunks.index_version` |
@@ -863,7 +863,13 @@ section above.
    / crash-stranded `building` builds are purged immediately on failure and
    during worker startup reclaim (`reclaim_stale_builds_and_gc`). **Status:**
    RESOLVED (task 3.8).
-6. **RRF constant `k`** — default 60; tune via Phase 4 eval runs.
+6. **RRF constant `k`** — RESOLVED (task 4.1). Locked default **`k = 60`**
+   (`DEFAULT_RRF_K = 60` in `app/services/retrieval.py`), combining top-10
+   FTS5 BM25 hits and top-10 `SQLiteVecStore` cosine KNN hits before parent
+   expansion and deduplication to `top_k` (default 5, settings-driven).
+   Parameterized in the retrieval service and eval runner so future eval runs
+   can benchmark alternate values without schema changes. **Status:**
+   RESOLVED (task 4.1).
 7. **sqlite-vec + SQLite versions on the target Linux server** — recorded
    here by task 0.6: run `scripts/probe_env.py` on the server with the app
    venv's Python (see README → Deployment) and paste the found values into

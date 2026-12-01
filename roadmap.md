@@ -178,7 +178,7 @@ Tasks marked (post-MVP) may land after.
 
 ## Phase 4 — Retrieval & retrieval eval
 
-- [ ] 4.1 Hybrid KNN+BM25 → RRF; parent expansion + dedupe; active
+- [x] 4.1 Hybrid KNN+BM25 → RRF; parent expansion + dedupe; active
       index_version filter; top_k settings.
 - [ ] 4.2 Retrieval debug API: scores + fusion trace.
 - [ ] 4.3 Eval fixtures UA+EN (exact names, paraphrase, multi-source,

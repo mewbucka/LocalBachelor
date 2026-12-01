@@ -31,11 +31,11 @@ def pack_vector_f32(vector: Sequence[float], expected_dim: int) -> bytes:
 class SQLiteVecStore:
     """sqlite-vec cosine-distance vector store backed by a ``vec0`` virtual table."""
 
-    def __init__(self, engine: Engine, dim: int) -> None:
+    def __init__(self, engine: Engine, dim: int, *, ensure_table: bool = True) -> None:
         self._engine = engine
         self._dim = dim
         self._table = vec_table_name(dim)
-        self._ensure_ready()
+        self._ensure_ready(create_table=ensure_table)
 
     @property
     def dim(self) -> int:
@@ -45,14 +45,17 @@ class SQLiteVecStore:
     def table_name(self) -> str:
         return self._table
 
-    def _ensure_ready(self) -> None:
-        """Verify sqlite-vec loads (calling enable_load_extension) and create the vec0 table."""
+    def _ensure_ready(self, *, create_table: bool = True) -> None:
+        """Verify sqlite-vec loads (calling enable_load_extension) and optionally create vec0."""
         raw_conn = self._engine.raw_connection()
         try:
             dbapi_conn = getattr(raw_conn, "driver_connection", raw_conn)
             load_sqlite_vec(dbapi_conn)
         finally:
             raw_conn.close()
+
+        if not create_table:
+            return
 
         try:
             with self._engine.begin() as conn:
@@ -123,6 +126,7 @@ class SQLiteVecStore:
         k: int,
         *,
         filters: Mapping[str, object] | None = None,
+        conn: Connection | None = None,
     ) -> list[VectorHit]:
         """Run cosine KNN search with optional metadata equality filters."""
         if k < 1:
@@ -143,8 +147,11 @@ class SQLiteVecStore:
             f"WHERE {' AND '.join(clauses)} "
             "ORDER BY distance ASC"
         )
-        with self._engine.connect() as conn:
+        if conn is not None:
             rows = conn.execute(text(sql), params).fetchall()
+        else:
+            with self._engine.connect() as own_conn:
+                rows = own_conn.execute(text(sql), params).fetchall()
         return [
             VectorHit(
                 chunk_id=int(row[0]),
