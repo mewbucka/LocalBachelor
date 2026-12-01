@@ -528,80 +528,73 @@
         });
       }
 
-      // Multipart upload (Open Decision #8: X-CSRF-Token header, never form-field CSRF).
-      var uploadForm = document.getElementById("lb-source-upload-form");
-      if (uploadForm && fileInput) {
-        uploadForm.addEventListener("submit", function (ev) {
-          ev.preventDefault();
-          if (!fileInput.files || !fileInput.files.length) return;
-          var fd = new FormData();
-          fd.append("file", fileInput.files[0]);
-          setSourceStatus(window._("sources.uploading"), "");
-          fetch("/api/projects/" + encodeURIComponent(projectId) + "/sources/upload", {
-            method: "POST",
-            headers: { "X-CSRF-Token": window._csrfToken() },
-            body: fd
-          })
-            .then(function (res) {
-              return res.json().catch(function () { return {}; }).then(function (data) {
-                return { ok: res.ok, data: data };
-              });
-            })
-            .then(function (result) {
-              if (result.ok) {
-                window.location.reload();
-              } else {
-                setSourceStatus(
-                  (result.data && result.data.detail) || window._("sources.error.upload"),
-                  "error"
-                );
-              }
-            })
-            .catch(function () {
-              setSourceStatus(window._("sources.error.upload"), "error");
-            });
-        });
-      }
-
-      // URL source addition.
-      var urlForm = document.getElementById("lb-source-url-form");
-      if (urlForm && urlInput) {
-        urlForm.addEventListener("submit", function (ev) {
-          ev.preventDefault();
-          var url = urlInput.value.trim();
-          if (!url) return;
-          setSourceStatus(window._("sources.adding_url"), "");
-          fetch("/api/projects/" + encodeURIComponent(projectId) + "/sources/url", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-CSRF-Token": window._csrfToken()
-            },
-            body: JSON.stringify({ url: url })
-          })
-            .then(function (res) {
-              return res.json().catch(function () { return {}; }).then(function (data) {
-                return { ok: res.ok, data: data };
-              });
-            })
-            .then(function (result) {
-              if (result.ok) {
-                window.location.reload();
-              } else {
-                setSourceStatus(
-                  (result.data && result.data.detail) || window._("sources.error.url_fetch_failed"),
-                  "error"
-                );
-              }
-            })
-            .catch(function () {
-              setSourceStatus(window._("sources.error.url_fetch_failed"), "error");
-            });
-        });
-      }
-
-      // Re-index & Delete buttons inside right pane.
+      // Sources DOM helpers (non-reloading upload, URL add, reindex, delete, live polling).
       var pollTimerId = null;
+
+      function notifySidebarRuns() {
+        if (typeof window.lbRefreshActiveRuns === "function") {
+          window.lbRefreshActiveRuns();
+        }
+      }
+
+      function formatSourceFormatLabel(fmt) {
+        var allowed = { pdf: 1, docx: 1, md: 1, txt: 1, html: 1, url: 1 };
+        var key = allowed[fmt] ? "sources.format." + fmt : "sources.format.file";
+        try {
+          return window._(key);
+        } catch (_e) {
+          return String(fmt || "file").toUpperCase();
+        }
+      }
+
+      function updateSourcesCountBadge() {
+        var shell = document.getElementById("lb-context-sources-shell");
+        if (!shell || !sourcesPanel) return;
+        var header = shell.querySelector(".lb-context-header");
+        if (!header) return;
+        var count = sourcesPanel.querySelectorAll(".lb-source-card").length;
+        var badge = header.querySelector(".lb-tab-count");
+        if (count > 0) {
+          if (!badge) {
+            badge = document.createElement("span");
+            badge.className = "lb-tab-count";
+            header.appendChild(badge);
+          }
+          badge.textContent = String(count);
+        } else if (badge) {
+          badge.remove();
+        }
+      }
+
+      function ensureSourceListEl() {
+        if (!sourcesPanel) return null;
+        var list = document.getElementById("lb-source-list");
+        if (!list) {
+          var emptyCard = sourcesPanel.querySelector(".lb-sources-empty-card");
+          if (emptyCard) emptyCard.remove();
+          list = document.createElement("ul");
+          list.className = "lb-source-list";
+          list.id = "lb-source-list";
+          sourcesPanel.appendChild(list);
+        }
+        return list;
+      }
+
+      function showEmptySourcesIfNeeded() {
+        if (!sourcesPanel) return;
+        var list = document.getElementById("lb-source-list");
+        if (list && !list.querySelector(".lb-source-card")) {
+          list.remove();
+          if (!sourcesPanel.querySelector(".lb-sources-empty-card")) {
+            var emptyDiv = document.createElement("div");
+            emptyDiv.className = "lb-empty lb-sources-empty-card";
+            var p = document.createElement("p");
+            p.textContent = window._("projects.sources_empty");
+            emptyDiv.appendChild(p);
+            sourcesPanel.appendChild(emptyDiv);
+          }
+        }
+      }
 
       function formatProgressLabel(progress) {
         if (!progress || !progress.stage) return "";
@@ -683,11 +676,12 @@
         var progWrap = card.querySelector(".lb-source-progress");
         if (progWrap) {
           var isActive = src.status === "queued" || src.status === "indexing";
-          if (isActive && src.progress) {
+          var prog = src.progress || (isActive ? { stage: src.status === "queued" ? "queued" : "extracting", current: 0, total: 0, percent: src.status === "queued" ? 0 : 10 } : null);
+          if (isActive && prog) {
             progWrap.hidden = false;
             var lbl = progWrap.querySelector(".lb-source-progress-label");
-            if (lbl) lbl.textContent = formatProgressLabel(src.progress);
-            var pct = Math.max(0, Math.min(100, Number(src.progress.percent) || 0));
+            if (lbl) lbl.textContent = formatProgressLabel(prog);
+            var pct = Math.max(0, Math.min(100, Number(prog.percent) || 0));
             var track = progWrap.querySelector(".lb-source-progress-track");
             if (track) track.setAttribute("aria-valuenow", String(pct));
             var fill = progWrap.querySelector(".lb-source-progress-fill");
@@ -710,6 +704,200 @@
             errElCard.hidden = true;
           }
         }
+      }
+
+      function buildSourceCardElement(src) {
+        var fmt = src.format || "file";
+        var fmtLabel = formatSourceFormatLabel(fmt);
+        var li = document.createElement("li");
+        li.className = "lb-source-card";
+        li.dataset.sourceId = String(src.id);
+        li.dataset.sourceState = src.status || "queued";
+        li.dataset.sourceFormat = fmtLabel;
+        li.dataset.sourceStatus = "";
+        li.dataset.sourcePages =
+          src.page_count !== null && src.page_count !== undefined ? String(src.page_count) : "";
+        li.dataset.sourceChunks = String(src.chunk_count || 0);
+        li.dataset.sourceUrl = src.url || "";
+
+        var info = document.createElement("div");
+        info.className = "lb-source-info";
+
+        var icon = document.createElement("span");
+        icon.className = "lb-source-icon lb-format-" + fmt;
+        icon.textContent = fmtLabel;
+        info.appendChild(icon);
+
+        var meta = document.createElement("div");
+        meta.className = "lb-source-meta";
+
+        var titleBtn = document.createElement("button");
+        titleBtn.type = "button";
+        titleBtn.className = "lb-source-title-btn lb-source-view-trigger";
+        titleBtn.dataset.sourceId = String(src.id);
+        titleBtn.dataset.sourceTitle = src.title || "";
+        titleBtn.title = src.title || "";
+        titleBtn.textContent = src.title || "";
+        meta.appendChild(titleBtn);
+
+        var stats = document.createElement("div");
+        stats.className = "lb-source-stats";
+
+        var badge = document.createElement("span");
+        badge.className = "lb-status-badge lb-badge-" + (src.status || "queued");
+        stats.appendChild(badge);
+
+        var chunksSpan = document.createElement("span");
+        chunksSpan.className = "lb-source-stat lb-source-stat-chunks";
+        chunksSpan.textContent = window._("sources.chunks") + ": " + String(src.chunk_count || 0);
+        stats.appendChild(chunksSpan);
+        meta.appendChild(stats);
+
+        var progWrap = document.createElement("div");
+        progWrap.className = "lb-source-progress";
+        progWrap.hidden = true;
+
+        var progLabel = document.createElement("div");
+        progLabel.className = "lb-source-progress-label";
+        progWrap.appendChild(progLabel);
+
+        var progTrack = document.createElement("div");
+        progTrack.className = "lb-source-progress-track";
+        progTrack.setAttribute("role", "progressbar");
+        progTrack.setAttribute("aria-valuemin", "0");
+        progTrack.setAttribute("aria-valuemax", "100");
+        progTrack.setAttribute("aria-valuenow", "0");
+
+        var progFill = document.createElement("div");
+        progFill.className = "lb-source-progress-fill";
+        progFill.dataset.percent = "0";
+        progTrack.appendChild(progFill);
+        progWrap.appendChild(progTrack);
+        meta.appendChild(progWrap);
+
+        var errP = document.createElement("p");
+        errP.className = "lb-project-error lb-source-error-msg";
+        errP.hidden = true;
+        meta.appendChild(errP);
+
+        info.appendChild(meta);
+        li.appendChild(info);
+
+        var actions = document.createElement("div");
+        actions.className = "lb-source-actions";
+
+        var viewBtn = document.createElement("button");
+        viewBtn.type = "button";
+        viewBtn.className = "lb-btn lb-btn-compact lb-source-view-btn lb-source-view-trigger";
+        viewBtn.dataset.sourceId = String(src.id);
+        viewBtn.dataset.sourceTitle = src.title || "";
+        viewBtn.textContent = window._("sources.view");
+        actions.appendChild(viewBtn);
+
+        var reidxBtn = document.createElement("button");
+        reidxBtn.type = "button";
+        reidxBtn.className = "lb-btn lb-btn-subtle lb-btn-compact lb-source-reindex-btn";
+        reidxBtn.dataset.sourceId = String(src.id);
+        reidxBtn.textContent = window._("sources.reindex");
+        actions.appendChild(reidxBtn);
+
+        var delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "lb-btn lb-btn-danger lb-btn-compact lb-source-delete-btn";
+        delBtn.dataset.sourceId = String(src.id);
+        delBtn.dataset.sourceTitle = src.title || "";
+        delBtn.textContent = window._("sources.delete");
+        actions.appendChild(delBtn);
+
+        li.appendChild(actions);
+        updateSourceCardInPlace(li, src);
+        return li;
+      }
+
+      function bindSourceCardActions(card) {
+        if (!card || card.dataset.bound === "true") return;
+        card.dataset.bound = "true";
+
+        card.querySelectorAll(".lb-source-view-trigger").forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            openSourceViewer(btn.dataset.sourceId, btn.dataset.sourceTitle || "", null);
+          });
+        });
+
+        var reidxBtn = card.querySelector(".lb-source-reindex-btn");
+        if (reidxBtn) {
+          reidxBtn.addEventListener("click", function () {
+            var sid = reidxBtn.dataset.sourceId;
+            fetch("/api/sources/" + encodeURIComponent(sid) + "/reindex", {
+              method: "POST",
+              headers: { "X-CSRF-Token": window._csrfToken() }
+            }).then(function (res) {
+              if (res.ok) {
+                updateSourceCardInPlace(card, {
+                  id: Number(sid),
+                  status: "queued",
+                  page_count: card.dataset.sourcePages ? Number(card.dataset.sourcePages) : null,
+                  chunk_count: Number(card.dataset.sourceChunks || 0),
+                  re_index_required: false,
+                  error: null,
+                  progress: { stage: "queued", current: 0, total: 0, percent: 0 }
+                });
+                startSourcePollingIfNeeded();
+                notifySidebarRuns();
+              }
+            });
+          });
+        }
+
+        var delBtn = card.querySelector(".lb-source-delete-btn");
+        if (delBtn) {
+          delBtn.addEventListener("click", function () {
+            var sid = delBtn.dataset.sourceId;
+            var title = delBtn.dataset.sourceTitle || "";
+            var confirmPromise =
+              typeof window.lbConfirm === "function"
+                ? window.lbConfirm({
+                    title: window._("sources.delete"),
+                    message: window._("sources.delete_confirm"),
+                    targetName: title,
+                    confirmLabel: window._("sources.delete")
+                  })
+                : Promise.resolve(window.confirm(window._("sources.delete_confirm")));
+            confirmPromise.then(function (confirmed) {
+              if (!confirmed) return;
+              fetch("/api/sources/" + encodeURIComponent(sid), {
+                method: "DELETE",
+                headers: { "X-CSRF-Token": window._csrfToken() }
+              }).then(function (res) {
+                if (res.ok) {
+                  card.remove();
+                  showEmptySourcesIfNeeded();
+                  updateSourcesCountBadge();
+                  startSourcePollingIfNeeded();
+                  notifySidebarRuns();
+                }
+              });
+            });
+          });
+        }
+      }
+
+      function upsertSourceCard(src) {
+        if (!sourcesPanel || !src || !src.id) return null;
+        var existing = sourcesPanel.querySelector(
+          '.lb-source-card[data-source-id="' + String(src.id) + '"]'
+        );
+        if (existing) {
+          updateSourceCardInPlace(existing, src);
+          return existing;
+        }
+        var list = ensureSourceListEl();
+        if (!list) return null;
+        var card = buildSourceCardElement(src);
+        bindSourceCardActions(card);
+        list.insertBefore(card, list.firstChild);
+        updateSourcesCountBadge();
+        return card;
       }
 
       function hasActiveSourceCards() {
@@ -740,15 +928,11 @@
               if (src.status === "queued" || src.status === "indexing") {
                 anyActive = true;
               }
-              var card = sourcesPanel.querySelector(
-                '.lb-source-card[data-source-id="' + String(src.id) + '"]'
-              );
-              if (card) {
-                updateSourceCardInPlace(card, src);
-              }
+              upsertSourceCard(src);
             });
             if (!anyActive) {
               stopSourcePolling();
+              notifySidebarRuns();
             }
           })
           .catch(function () {});
@@ -764,66 +948,96 @@
         }
       }
 
+      // Multipart upload (Open Decision #8: X-CSRF-Token header, never reloads page).
+      var uploadForm = document.getElementById("lb-source-upload-form");
+      if (uploadForm && fileInput) {
+        uploadForm.addEventListener("submit", function (ev) {
+          ev.preventDefault();
+          if (!fileInput.files || !fileInput.files.length) return;
+          var fd = new FormData();
+          fd.append("file", fileInput.files[0]);
+          setSourceStatus(window._("sources.uploading"), "");
+          fetch("/api/projects/" + encodeURIComponent(projectId) + "/sources/upload", {
+            method: "POST",
+            headers: { "X-CSRF-Token": window._csrfToken() },
+            body: fd
+          })
+            .then(function (res) {
+              return res.json().catch(function () { return {}; }).then(function (data) {
+                return { ok: res.ok, data: data };
+              });
+            })
+            .then(function (result) {
+              if (result.ok && result.data && result.data.id) {
+                uploadForm.reset();
+                setAddFormOpen(null);
+                setSourceStatus("", "");
+                upsertSourceCard(result.data);
+                startSourcePollingIfNeeded();
+                notifySidebarRuns();
+              } else {
+                setSourceStatus(
+                  (result.data && result.data.detail) || window._("sources.error.upload"),
+                  "error"
+                );
+              }
+            })
+            .catch(function () {
+              setSourceStatus(window._("sources.error.upload"), "error");
+            });
+        });
+      }
+
+      // URL source addition (non-reloading, preserves active chat streams).
+      var urlForm = document.getElementById("lb-source-url-form");
+      if (urlForm && urlInput) {
+        urlForm.addEventListener("submit", function (ev) {
+          ev.preventDefault();
+          var url = urlInput.value.trim();
+          if (!url) return;
+          setSourceStatus(window._("sources.adding_url"), "");
+          fetch("/api/projects/" + encodeURIComponent(projectId) + "/sources/url", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-CSRF-Token": window._csrfToken()
+            },
+            body: JSON.stringify({ url: url })
+          })
+            .then(function (res) {
+              return res.json().catch(function () { return {}; }).then(function (data) {
+                return { ok: res.ok, data: data };
+              });
+            })
+            .then(function (result) {
+              if (result.ok && result.data && result.data.id) {
+                urlForm.reset();
+                setAddFormOpen(null);
+                setSourceStatus("", "");
+                upsertSourceCard(result.data);
+                startSourcePollingIfNeeded();
+                notifySidebarRuns();
+              } else {
+                setSourceStatus(
+                  (result.data && result.data.detail) || window._("sources.error.url_fetch_failed"),
+                  "error"
+                );
+              }
+            })
+            .catch(function () {
+              setSourceStatus(window._("sources.error.url_fetch_failed"), "error");
+            });
+        });
+      }
+
       if (sourcesPanel) {
         // Initialize server-rendered progress bar widths without inline style attributes.
         sourcesPanel.querySelectorAll(".lb-source-progress-fill").forEach(function (fill) {
           var pct = Math.max(0, Math.min(100, Number(fill.dataset.percent) || 0));
           fill.style.width = pct + "%";
         });
+        sourcesPanel.querySelectorAll(".lb-source-card").forEach(bindSourceCardActions);
         startSourcePollingIfNeeded();
-
-        sourcesPanel.querySelectorAll(".lb-source-reindex-btn").forEach(function (btn) {
-          btn.addEventListener("click", function () {
-            var sid = btn.dataset.sourceId;
-            fetch("/api/sources/" + encodeURIComponent(sid) + "/reindex", {
-              method: "POST",
-              headers: { "X-CSRF-Token": window._csrfToken() }
-            }).then(function (res) {
-              if (res.ok) {
-                var card = btn.closest(".lb-source-card");
-                if (card) {
-                  updateSourceCardInPlace(card, {
-                    id: Number(sid),
-                    status: "queued",
-                    page_count: card.dataset.sourcePages ? Number(card.dataset.sourcePages) : null,
-                    chunk_count: Number(card.dataset.sourceChunks || 0),
-                    re_index_required: false,
-                    error: null,
-                    progress: { stage: "queued", current: 0, total: 0, percent: 0 }
-                  });
-                  startSourcePollingIfNeeded();
-                } else {
-                  window.location.reload();
-                }
-              }
-            });
-          });
-        });
-
-        sourcesPanel.querySelectorAll(".lb-source-delete-btn").forEach(function (btn) {
-          btn.addEventListener("click", function () {
-            var sid = btn.dataset.sourceId;
-            var title = btn.dataset.sourceTitle || "";
-            var confirmPromise =
-              typeof window.lbConfirm === "function"
-                ? window.lbConfirm({
-                    title: window._("sources.delete"),
-                    message: window._("sources.delete_confirm"),
-                    targetName: title,
-                    confirmLabel: window._("sources.delete")
-                  })
-                : Promise.resolve(window.confirm(window._("sources.delete_confirm")));
-            confirmPromise.then(function (confirmed) {
-              if (!confirmed) return;
-              fetch("/api/sources/" + encodeURIComponent(sid), {
-                method: "DELETE",
-                headers: { "X-CSRF-Token": window._csrfToken() }
-              }).then(function (res) {
-                if (res.ok) window.location.reload();
-              });
-            });
-          });
-        });
       }
 
       // Centered Ink modal document / chunk viewer.
@@ -1025,14 +1239,6 @@
       window.lbOpenChunkViewer = function (sourceId, chunkId, sourceTitle) {
         openSourceViewer(sourceId, sourceTitle || "", chunkId);
       };
-
-      if (sourcesPanel) {
-        sourcesPanel.querySelectorAll(".lb-source-view-trigger").forEach(function (btn) {
-          btn.addEventListener("click", function () {
-            openSourceViewer(btn.dataset.sourceId, btn.dataset.sourceTitle || "", null);
-          });
-        });
-      }
     }
 
     if (document.readyState === "loading") {

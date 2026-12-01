@@ -225,7 +225,10 @@
                 <div class="lb-project-row">
                   <a class="lb-nav-item lb-nav-link{% if active_project_id|default(none) == proj.id %} lb-nav-active{% endif %}"
                      href="/projects/{{ proj.id }}"
-                     title="{{ proj.name }}"><span class="lb-nav-label-truncate">{{ proj.name }}</span></a>
+                     title="{{ proj.name }}">
+                    <span class="lb-nav-label-truncate">{{ proj.name }}</span>
+                    <span class="lb-activity-dot lb-project-activity-dot" aria-hidden="true" title="{{ _('sources.indexing_indicator') }}"></span>
+                  </a>
                   <button type="button"
                           class="lb-project-delete-icon"
                           data-project-id="{{ proj.id }}"

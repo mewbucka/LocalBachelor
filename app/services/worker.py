@@ -18,9 +18,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.models import Job, Project, Source, User
+from app.models.base import utc_now_iso
 from app.repositories.jobs import JobRepository
 from app.services.index_lifecycle import reclaim_stale_builds_and_gc
 
@@ -162,18 +164,151 @@ class IngestionWorker:
         """Wake the worker loop immediately when new work is queued."""
         self._wake_event.set()
 
+    @staticmethod
+    def _extract_source_id(payload_raw: str | None) -> int | None:
+        try:
+            parsed = json.loads(payload_raw or "{}")
+        except ValueError:
+            return None
+        if not isinstance(parsed, dict):
+            return None
+        sid = parsed.get("source_id")
+        if isinstance(sid, int) and not isinstance(sid, bool):
+            return sid
+        return None
+
     def reclaim_stale_jobs(self) -> tuple[int, int]:
         """Run startup reclaim for jobs stranded in ``processing``."""
+        requeued, failed, _, _ = self._reclaim_stale_jobs_detailed()
+        return requeued, failed
+
+    def _reclaim_stale_jobs_detailed(self) -> tuple[int, int, set[int], set[int]]:
+        """Reclaim ``processing`` jobs and report re-queued vs exhausted ``source_id``s."""
         session = self._session_factory()
         try:
+            stale_before = list(
+                session.scalars(select(Job).where(Job.state == "processing"))
+            )
+            requeued_sources: set[int] = set()
+            exhausted_sources: set[int] = set()
+            for job in stale_before:
+                if job.kind != "source.index":
+                    continue
+                sid = self._extract_source_id(job.payload)
+                if sid is None:
+                    continue
+                if job.attempts < job.max_retries:
+                    requeued_sources.add(sid)
+                else:
+                    exhausted_sources.add(sid)
+
             requeued, failed = JobRepository(session, None).reclaim_stale_processing_worker()
+            now = utc_now_iso()
+            for sid in exhausted_sources:
+                src = session.get(Source, sid)
+                if src is not None and src.status == "indexing":
+                    src.status = "ready" if src.active_index_version is not None else "failed"
+                    src.error = "Max retries exhausted after worker restart"
+                    src.updated_at = now
             session.commit()
             if requeued or failed:
                 logger.warning(
                     "reclaimed stale processing jobs on startup",
                     extra={"requeued": requeued, "failed": failed},
                 )
-            return requeued, failed
+            return requeued, failed, requeued_sources, exhausted_sources
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def _list_indexing_source_ids(self) -> set[int]:
+        session = self._session_factory()
+        try:
+            return {
+                int(sid)
+                for sid in session.scalars(
+                    select(Source.id).where(Source.status == "indexing")
+                )
+            }
+        finally:
+            session.close()
+
+    def recover_stuck_indexing_sources(
+        self,
+        *,
+        candidate_source_ids: set[int] | None = None,
+        exhausted_source_ids: set[int] | None = None,
+    ) -> int:
+        """Reset sources stuck in ``indexing`` after an unexpected restart to ``queued``.
+
+        Ensures every recoverable source has a ``queued`` ``source.index`` job
+        so the worker automatically re-indexes it on startup without infinite retry.
+        """
+        exhausted = exhausted_source_ids or set()
+        session = self._session_factory()
+        try:
+            currently_indexing = {
+                int(sid)
+                for sid in session.scalars(
+                    select(Source.id).where(Source.status == "indexing")
+                )
+            }
+            targets = (currently_indexing | (candidate_source_ids or set())) - exhausted
+            if not targets:
+                return 0
+
+            # Identify sources that already have a queued or processing source.index job.
+            active_jobs = list(
+                session.scalars(
+                    select(Job).where(
+                        Job.kind == "source.index",
+                        Job.state.in_(("queued", "processing")),
+                    )
+                )
+            )
+            sources_with_active_job: set[int] = set()
+            for job in active_jobs:
+                sid = self._extract_source_id(job.payload)
+                if sid is not None:
+                    sources_with_active_job.add(sid)
+
+            now = utc_now_iso()
+            recovered = 0
+            for sid in sorted(targets):
+                src = session.get(Source, sid)
+                if src is None:
+                    continue
+                if sid in sources_with_active_job:
+                    if src.status != "queued":
+                        src.status = "queued"
+                        src.error = None
+                        src.updated_at = now
+                    recovered += 1
+                    continue
+
+                owner = session.get(User, src.owner_id)
+                if owner is None or not owner.active or not src.file_path:
+                    src.status = "ready" if src.active_index_version is not None else "failed"
+                    src.updated_at = now
+                    continue
+
+                src.status = "queued"
+                src.error = None
+                src.updated_at = now
+                JobRepository(session, src.owner_id).enqueue(
+                    "source.index", {"source_id": src.id}
+                )
+                recovered += 1
+
+            session.commit()
+            if recovered:
+                logger.warning(
+                    "recovered stuck indexing sources on startup",
+                    extra={"recovered": recovered},
+                )
+            return recovered
         except Exception:
             session.rollback()
             raise
@@ -181,13 +316,20 @@ class IngestionWorker:
             session.close()
 
     def start(self) -> None:
-        """Reclaim stale jobs & partial index builds, then start the worker thread."""
+        """Reclaim stale jobs, recover stuck indexing sources, GC partial builds, start worker."""
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 return
             self._stop_event.clear()
-            self.reclaim_stale_jobs()
+            previously_indexing = self._list_indexing_source_ids()
+            requeued, _, requeued_sources, exhausted_sources = self._reclaim_stale_jobs_detailed()
             reclaim_stale_builds_and_gc(self._session_factory)
+            recovered = self.recover_stuck_indexing_sources(
+                candidate_source_ids=previously_indexing | requeued_sources,
+                exhausted_source_ids=exhausted_sources,
+            )
+            if requeued or recovered:
+                self._wake_event.set()
             self._thread = threading.Thread(
                 target=self._loop,
                 name="lb-ingestion-worker",

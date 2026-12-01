@@ -294,10 +294,10 @@ async def upload_source_file(
     )
     job = JobRepository(db, current.id).enqueue("source.index", {"source_id": source.id})
     db.commit()
-    request.app.state.worker.notify()
 
     serialized = serialize_project_sources(request, db, current, [source])[0]
     serialized["job_id"] = job.id
+    request.app.state.worker.notify()
     return JSONResponse(status_code=201, content=serialized)
 
 
@@ -357,11 +357,11 @@ def add_source_url(
     )
     job = JobRepository(db, current.id).enqueue("source.index", {"source_id": source.id})
     db.commit()
-    request.app.state.worker.notify()
 
     serialized = serialize_project_sources(request, db, current, [source])[0]
     serialized["deduplicated"] = False
     serialized["job_id"] = job.id
+    request.app.state.worker.notify()
     return JSONResponse(status_code=201, content=serialized)
 
 
@@ -411,7 +411,12 @@ def reindex_source(
     request.app.state.worker.notify()
     return JSONResponse(
         status_code=202,
-        content={"source_id": source.id, "job_id": job.id, "status": "queued"},
+        content={
+            "source_id": source.id,
+            "job_id": job.id,
+            "status": "queued",
+            "progress": {"stage": "queued", "current": 0, "total": 0, "percent": 0},
+        },
     )
 
 

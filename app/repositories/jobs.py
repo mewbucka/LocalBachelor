@@ -300,6 +300,9 @@ class JobRepository(TenantScopedRepository):
             if job.attempts < job.max_retries:
                 job.state = "queued"
                 job.attempt_token = None
+                job.progress_stage = None
+                job.progress_current = None
+                job.progress_total = None
                 job.error = "Reclaimed after worker restart"
                 requeued += 1
             else:
