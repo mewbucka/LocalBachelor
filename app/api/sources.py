@@ -18,7 +18,7 @@ from app.core.auth import get_current_user
 from app.core.csrf import MAX_UPLOAD_BYTES
 from app.db.session import get_db
 from app.i18n import request_locale, translate
-from app.models import Chunk, IndexBuild, Source, User
+from app.models import Chunk, IndexBuild, Job, Source, User
 from app.repositories.chunks import ChunkRepository
 from app.repositories.jobs import JobRepository
 from app.repositories.projects import ProjectRepository
@@ -109,14 +109,49 @@ def _is_reindex_required(
     return False
 
 
+def _serialize_job_progress(src_status: str, job: Job | None) -> dict[str, object] | None:
+    """Compute active ingestion progress payload ``{stage, current, total, percent}``."""
+    if src_status not in ("queued", "indexing"):
+        return None
+    if job is None:
+        stage = "queued" if src_status == "queued" else "extracting"
+        return {"stage": stage, "current": 0, "total": 0, "percent": 0 if stage == "queued" else 10}
+
+    stage = job.progress_stage or ("queued" if job.state == "queued" else "extracting")
+    current = job.progress_current if job.progress_current is not None else 0
+    total = job.progress_total if job.progress_total is not None else 0
+
+    if stage == "queued":
+        percent = 0
+    elif stage == "extracting":
+        percent = 10
+    elif stage == "chunking":
+        percent = 20
+    elif stage == "embedding":
+        percent = int(round((current / total) * 100)) if total > 0 else 0
+        percent = max(0, min(100, percent))
+    elif stage == "indexing":
+        percent = 100 if (total > 0 and current >= total) else 95
+    else:
+        percent = 0
+
+    return {
+        "stage": stage,
+        "current": current,
+        "total": total,
+        "percent": percent,
+    }
+
+
 def serialize_project_sources(
     request: Request,
     db: Session,
     user: User,
     sources: list[Source],
 ) -> list[dict[str, object]]:
-    """Serialize sources with chunk counts and ``re_index_required`` badges."""
+    """Serialize sources with chunk counts, live ingestion progress, and badges."""
     chunk_counts = ChunkRepository(db, user.id).count_active_by_sources(sources)
+    active_jobs = JobRepository(db, user.id).list_active_for_sources([s.id for s in sources])
     chunk_cfg = ChunkConfig.from_settings(db)
     emb = resolve_user_embedding_provider(db, user.id, request.app.state.secrets)
 
@@ -131,6 +166,7 @@ def serialize_project_sources(
             current_prefix_q=emb.prefix_query,
             current_prefix_p=emb.prefix_passage,
         )
+        progress = _serialize_job_progress(src.status, active_jobs.get(src.id))
         result.append(
             {
                 "id": src.id,
@@ -142,6 +178,7 @@ def serialize_project_sources(
                 "retrieved_at": src.retrieved_at,
                 "published_at": src.published_at,
                 "status": src.status,
+                "progress": progress,
                 "page_count": src.page_count,
                 "chunk_count": chunk_counts.get(src.id, 0),
                 "active_index_version": src.active_index_version,

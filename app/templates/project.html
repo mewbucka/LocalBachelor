@@ -280,6 +280,7 @@
         {% set fmt_label = _("sources.format." ~ src.format) if src.format in ("pdf", "docx", "md", "txt", "html", "url") else _("sources.format.file") %}
         <li class="lb-source-card"
             data-source-id="{{ src.id }}"
+            data-source-state="{{ src.status }}"
             data-source-format="{{ fmt_label }}"
             data-source-status="{{ _('sources.status.' ~ src.status) }}"
             data-source-pages="{{ src.page_count if src.page_count is not none else '' }}"
@@ -296,16 +297,29 @@
               <div class="lb-source-stats">
                 <span class="lb-status-badge lb-badge-{{ src.status }}">{{ _("sources.status." ~ src.status) }}</span>
                 {% if src.page_count is not none %}
-                <span class="lb-source-stat">{{ _("sources.pages") }}: {{ src.page_count }}</span>
+                <span class="lb-source-stat lb-source-stat-pages">{{ _("sources.pages") }}: {{ src.page_count }}</span>
                 {% endif %}
-                <span class="lb-source-stat">{{ _("sources.chunks") }}: {{ src.chunk_count }}</span>
+                <span class="lb-source-stat lb-source-stat-chunks">{{ _("sources.chunks") }}: {{ src.chunk_count }}</span>
                 {% if src.re_index_required %}
-                <span class="lb-status-badge lb-badge-warning">{{ _("sources.reindex_required") }}</span>
+                <span class="lb-status-badge lb-badge-warning lb-source-reindex-badge">{{ _("sources.reindex_required") }}</span>
                 {% endif %}
               </div>
-              {% if src.error %}
-              <p class="lb-project-error">{{ src.error }}</p>
-              {% endif %}
+              {% set _prog = src.progress %}
+              <div class="lb-source-progress"{% if not _prog %} hidden{% endif %}>
+                <div class="lb-source-progress-label">
+                  {% if _prog %}
+                    {% if _prog.stage == "embedding" and _prog.total %}
+                      {{ _("sources.progress.embedding") }}: {{ _prog.current }} / {{ _prog.total }} ({{ _prog.percent }}%)
+                    {% else %}
+                      {{ _("sources.progress." ~ _prog.stage) }}
+                    {% endif %}
+                  {% endif %}
+                </div>
+                <div class="lb-source-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ _prog.percent if _prog else 0 }}">
+                  <div class="lb-source-progress-fill" data-percent="{{ _prog.percent if _prog else 0 }}"></div>
+                </div>
+              </div>
+              <p class="lb-project-error lb-source-error-msg"{% if not src.error %} hidden{% endif %}>{{ src.error or '' }}</p>
             </div>
           </div>
           <div class="lb-source-actions">
@@ -581,7 +595,177 @@
       }
 
       // Re-index & Delete buttons inside right pane.
+      var pollTimerId = null;
+
+      function formatProgressLabel(progress) {
+        if (!progress || !progress.stage) return "";
+        if (progress.stage === "embedding" && progress.total > 0) {
+          var pct = typeof progress.percent === "number" ? progress.percent : 0;
+          return (
+            window._("sources.progress.embedding") +
+            ": " +
+            progress.current +
+            " / " +
+            progress.total +
+            " (" +
+            pct +
+            "%)"
+          );
+        }
+        var key = "sources.progress." + progress.stage;
+        try {
+          return window._(key);
+        } catch (_e) {
+          return window._("sources.status.indexing");
+        }
+      }
+
+      function updateSourceCardInPlace(card, src) {
+        if (!card || !src) return;
+        var statusText = "";
+        try {
+          statusText = window._("sources.status." + src.status);
+        } catch (_e) {
+          statusText = src.status;
+        }
+        card.dataset.sourceState = src.status;
+        card.dataset.sourceStatus = statusText;
+        card.dataset.sourcePages =
+          src.page_count !== null && src.page_count !== undefined ? String(src.page_count) : "";
+        card.dataset.sourceChunks = String(src.chunk_count || 0);
+
+        var statsEl = card.querySelector(".lb-source-stats");
+        if (statsEl) {
+          var statusBadge = statsEl.querySelector(".lb-status-badge:not(.lb-source-reindex-badge)");
+          if (statusBadge) {
+            statusBadge.className = "lb-status-badge lb-badge-" + src.status;
+            statusBadge.textContent = statusText;
+          }
+          var pagesEl = statsEl.querySelector(".lb-source-stat-pages");
+          if (src.page_count !== null && src.page_count !== undefined) {
+            if (!pagesEl) {
+              pagesEl = document.createElement("span");
+              pagesEl.className = "lb-source-stat lb-source-stat-pages";
+              var chunksRef = statsEl.querySelector(".lb-source-stat-chunks");
+              if (chunksRef) {
+                statsEl.insertBefore(pagesEl, chunksRef);
+              } else {
+                statsEl.appendChild(pagesEl);
+              }
+            }
+            pagesEl.textContent = window._("sources.pages") + ": " + src.page_count;
+          } else if (pagesEl) {
+            pagesEl.remove();
+          }
+          var chunksEl = statsEl.querySelector(".lb-source-stat-chunks");
+          if (chunksEl) {
+            chunksEl.textContent = window._("sources.chunks") + ": " + (src.chunk_count || 0);
+          }
+          var reindexBadge = statsEl.querySelector(".lb-source-reindex-badge");
+          if (src.re_index_required) {
+            if (!reindexBadge) {
+              reindexBadge = document.createElement("span");
+              reindexBadge.className = "lb-status-badge lb-badge-warning lb-source-reindex-badge";
+              reindexBadge.textContent = window._("sources.reindex_required");
+              statsEl.appendChild(reindexBadge);
+            }
+          } else if (reindexBadge) {
+            reindexBadge.remove();
+          }
+        }
+
+        var progWrap = card.querySelector(".lb-source-progress");
+        if (progWrap) {
+          var isActive = src.status === "queued" || src.status === "indexing";
+          if (isActive && src.progress) {
+            progWrap.hidden = false;
+            var lbl = progWrap.querySelector(".lb-source-progress-label");
+            if (lbl) lbl.textContent = formatProgressLabel(src.progress);
+            var pct = Math.max(0, Math.min(100, Number(src.progress.percent) || 0));
+            var track = progWrap.querySelector(".lb-source-progress-track");
+            if (track) track.setAttribute("aria-valuenow", String(pct));
+            var fill = progWrap.querySelector(".lb-source-progress-fill");
+            if (fill) {
+              fill.dataset.percent = String(pct);
+              fill.style.width = pct + "%";
+            }
+          } else {
+            progWrap.hidden = true;
+          }
+        }
+
+        var errElCard = card.querySelector(".lb-source-error-msg");
+        if (errElCard) {
+          if (src.error) {
+            errElCard.textContent = src.error;
+            errElCard.hidden = false;
+          } else {
+            errElCard.textContent = "";
+            errElCard.hidden = true;
+          }
+        }
+      }
+
+      function hasActiveSourceCards() {
+        if (!sourcesPanel) return false;
+        return Boolean(
+          sourcesPanel.querySelector(
+            '.lb-source-card[data-source-state="queued"], .lb-source-card[data-source-state="indexing"]'
+          )
+        );
+      }
+
+      function stopSourcePolling() {
+        if (pollTimerId !== null) {
+          window.clearInterval(pollTimerId);
+          pollTimerId = null;
+        }
+      }
+
+      function pollSourcesProgress() {
+        fetch("/api/projects/" + encodeURIComponent(projectId) + "/sources")
+          .then(function (res) {
+            return res.ok ? res.json() : null;
+          })
+          .then(function (items) {
+            if (!Array.isArray(items) || !sourcesPanel) return;
+            var anyActive = false;
+            items.forEach(function (src) {
+              if (src.status === "queued" || src.status === "indexing") {
+                anyActive = true;
+              }
+              var card = sourcesPanel.querySelector(
+                '.lb-source-card[data-source-id="' + String(src.id) + '"]'
+              );
+              if (card) {
+                updateSourceCardInPlace(card, src);
+              }
+            });
+            if (!anyActive) {
+              stopSourcePolling();
+            }
+          })
+          .catch(function () {});
+      }
+
+      function startSourcePollingIfNeeded() {
+        if (!hasActiveSourceCards()) {
+          stopSourcePolling();
+          return;
+        }
+        if (pollTimerId === null) {
+          pollTimerId = window.setInterval(pollSourcesProgress, 1500);
+        }
+      }
+
       if (sourcesPanel) {
+        // Initialize server-rendered progress bar widths without inline style attributes.
+        sourcesPanel.querySelectorAll(".lb-source-progress-fill").forEach(function (fill) {
+          var pct = Math.max(0, Math.min(100, Number(fill.dataset.percent) || 0));
+          fill.style.width = pct + "%";
+        });
+        startSourcePollingIfNeeded();
+
         sourcesPanel.querySelectorAll(".lb-source-reindex-btn").forEach(function (btn) {
           btn.addEventListener("click", function () {
             var sid = btn.dataset.sourceId;
@@ -589,7 +773,23 @@
               method: "POST",
               headers: { "X-CSRF-Token": window._csrfToken() }
             }).then(function (res) {
-              if (res.ok) window.location.reload();
+              if (res.ok) {
+                var card = btn.closest(".lb-source-card");
+                if (card) {
+                  updateSourceCardInPlace(card, {
+                    id: Number(sid),
+                    status: "queued",
+                    page_count: card.dataset.sourcePages ? Number(card.dataset.sourcePages) : null,
+                    chunk_count: Number(card.dataset.sourceChunks || 0),
+                    re_index_required: false,
+                    error: null,
+                    progress: { stage: "queued", current: 0, total: 0, percent: 0 }
+                  });
+                  startSourcePollingIfNeeded();
+                } else {
+                  window.location.reload();
+                }
+              }
             });
           });
         });

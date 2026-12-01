@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import secrets
+from collections.abc import Sequence
 from typing import Any
 
 from sqlalchemy import select, update
@@ -111,6 +112,35 @@ class JobRepository(TenantScopedRepository):
         self._session.refresh(job)
         return job
 
+    def list_active_for_sources(self, source_ids: Sequence[int]) -> dict[int, Job]:
+        """Return the latest active (``queued``/``processing``) ``source.index`` job per source."""
+        self._require_bound()
+        wanted = set(source_ids)
+        if not wanted:
+            return {}
+        stmt = (
+            self._scoped(
+                select(Job).where(
+                    Job.kind == "source.index",
+                    Job.state.in_(("queued", "processing")),
+                )
+            )
+            .order_by(Job.id.desc())
+        )
+        mapping: dict[int, Job] = {}
+        for job in self._session.scalars(stmt):
+            try:
+                payload = json.loads(job.payload or "{}")
+            except ValueError:
+                continue
+            if not isinstance(payload, dict):
+                continue
+            sid = payload.get("source_id")
+            if isinstance(sid, int) and not isinstance(sid, bool) and sid in wanted:
+                if sid not in mapping:
+                    mapping[sid] = job
+        return mapping
+
     # -- worker-plane queue operations (architecture §10) --------------------
 
     def claim_next_worker(self) -> Job | None:
@@ -140,12 +170,41 @@ class JobRepository(TenantScopedRepository):
                 attempt_token=token,
                 started_at=now,
                 error=None,
+                progress_stage=None,
+                progress_current=None,
+                progress_total=None,
             )
         )
         if getattr(result, "rowcount", 0) != 1:
             return None
         self._session.flush()
         return self._session.get(Job, candidate_id)
+
+    def update_progress_worker(
+        self,
+        job_id: int,
+        attempt_token: str,
+        *,
+        stage: str,
+        current: int | None = None,
+        total: int | None = None,
+    ) -> bool:
+        """Update progress fields for an active attempt conditioned on ``attempt_token``."""
+        result = self._session.execute(
+            update(Job)
+            .where(
+                Job.id == job_id,
+                Job.state == "processing",
+                Job.attempt_token == attempt_token,
+            )
+            .values(
+                progress_stage=stage,
+                progress_current=current,
+                progress_total=total,
+            )
+        )
+        self._session.flush()
+        return getattr(result, "rowcount", 0) == 1
 
     def is_active_attempt_worker(self, job_id: int, attempt_token: str) -> bool:
         """True iff ``job_id`` is still ``processing`` under ``attempt_token``."""

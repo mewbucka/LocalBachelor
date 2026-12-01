@@ -176,11 +176,20 @@ def index_source(
     transport: httpx.AsyncBaseTransport | None = None,
     check_cancelled: Callable[[], None] | None = None,
     on_before_swap: Callable[[int, int], None] | None = None,
+    on_progress: Callable[[str, int | None, int | None], None] | None = None,
 ) -> IndexResult:
     """Execute parse -> chunk -> batch embed -> vec0+FTS5 write -> atomic swap.
 
     Guarantees NO open SQLite write transaction during embedding HTTP calls.
     """
+    def _report_progress(
+        stage: str,
+        current: int | None = None,
+        total: int | None = None,
+    ) -> None:
+        if on_progress is not None:
+            on_progress(stage, current, total)
+
     # --- Stage A: short DB read + create IndexBuild(state='building') -------
     session = session_factory()
     try:
@@ -229,11 +238,13 @@ def index_source(
         if check_cancelled is not None:
             check_cancelled()
 
+        _report_progress("extracting", 0, 1)
         raw_bytes = _resolve_source_bytes(data_dir, source_file_path)
         computed_sha = source_file_sha or hashlib.sha256(raw_bytes).hexdigest()
         filename_hint = Path(source_file_path).name if source_file_path else source_title
         parsed = parse_document(raw_bytes, filename=filename_hint, url=source_url)
 
+        _report_progress("chunking", 0, 1)
         drafts = chunk_document(
             parsed,
             token_counter=provider.estimate_tokens,
@@ -249,12 +260,35 @@ def index_source(
         if check_cancelled is not None:
             check_cancelled()
 
-        # Batched HTTP call to embedding provider — NO SQLite connection open!
-        vectors = asyncio.run(provider.embed([d.text for d in leaf_drafts], kind="passage"))
-        if len(vectors) != len(leaf_drafts):
+        # Batched HTTP calls to embedding provider — NO SQLite connection open
+        # during HTTP! Progress is written in a quick separate transaction AFTER
+        # each batch returns.
+        total_leaves = len(leaf_drafts)
+        raw_batch_size = getattr(provider, "_batch_size", 32)
+        batch_size = (
+            raw_batch_size
+            if isinstance(raw_batch_size, int) and not isinstance(raw_batch_size, bool)
+            and raw_batch_size >= 1
+            else 32
+        )
+        _report_progress("embedding", 0, total_leaves)
+
+        async def _embed_all_batches() -> list[list[float]]:
+            collected: list[list[float]] = []
+            for start in range(0, total_leaves, batch_size):
+                if check_cancelled is not None:
+                    check_cancelled()
+                batch_texts = [d.text for d in leaf_drafts[start : start + batch_size]]
+                batch_vecs = await provider.embed(batch_texts, kind="passage")
+                collected.extend(batch_vecs)
+                _report_progress("embedding", min(len(collected), total_leaves), total_leaves)
+            return collected
+
+        vectors = asyncio.run(_embed_all_batches())
+        if len(vectors) != total_leaves:
             raise EmbeddingProviderError(
                 "invalid_response",
-                f"Expected {len(leaf_drafts)} embeddings, got {len(vectors)}",
+                f"Expected {total_leaves} embeddings, got {len(vectors)}",
             )
 
         actual_dim = len(vectors[0])
@@ -305,6 +339,7 @@ def index_source(
         raise
 
     # Ensure vec0 table exists for actual_dim BEFORE entering Stage C write tx.
+    _report_progress("indexing", 0, len(leaf_drafts))
     vec_store = SQLiteVecStore(engine, actual_dim)
 
     # --- Stage C: write chunks + vec0 + FTS5, then atomic swap --------------
@@ -439,6 +474,7 @@ def index_source(
         source.updated_at = now
 
         session.commit()
+        _report_progress("indexing", len(leaf_drafts), len(leaf_drafts))
 
         # Open Decision #5: immediately GC the retired version's bulk rows AFTER
         # the atomic swap commits, keeping the lightweight index_builds audit row.
@@ -499,6 +535,7 @@ def make_source_index_handler(
             source_id=source_id,
             transport=transport,
             check_cancelled=ctx.check_cancelled,
+            on_progress=ctx.update_progress,
         )
 
     return _handle

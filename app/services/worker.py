@@ -63,6 +63,32 @@ class JobContext:
         if not active:
             raise JobCancelledError(f"Job {self.job_id} attempt {self.attempt_id} cancelled")
 
+    def update_progress(
+        self,
+        stage: str,
+        current: int | None = None,
+        total: int | None = None,
+    ) -> None:
+        """Record stage/item progress in a quick isolated transaction (never held during HTTP)."""
+        session = self.session_factory()
+        try:
+            JobRepository(session, None).update_progress_worker(
+                self.job_id,
+                self.attempt_token,
+                stage=stage,
+                current=current,
+                total=total,
+            )
+            session.commit()
+        except Exception:
+            session.rollback()
+            logger.debug(
+                "failed to persist job progress",
+                extra={"job_id": self.job_id, "stage": stage},
+            )
+        finally:
+            session.close()
+
 
 JobHandler = Callable[[JobContext], None]
 
