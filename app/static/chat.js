@@ -10,14 +10,32 @@
 (function () {
   "use strict";
 
-  var MARKER_GROUP_RE = /\[([SW]\d+(?:\s*[,;]\s*[SW]\d+)*)\]/g;
-  var SINGLE_MARKER_RE = /[SW]\d+/g;
-  var THINK_BLOCK_RE = /<think>([\s\S]*?)(?:<\/think>|$)/gi;
+  var CHAT_MODE_STORAGE_KEY = "lb_chat_mode";
+  var AUTO_SCROLL_THRESHOLD_PX = 56;
+  var MARKDOWN_RENDER_INTERVAL_MS = 120;
+  var CONTEXT_UPDATE_INTERVAL_MS = 150;
+  var FALLBACK_SYSTEM_TOKENS = 180;
 
   function prefersReducedMotion() {
     return Boolean(
       window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches
     );
+  }
+
+  // Lightweight multilingual token estimator: Cyrillic/non-ASCII ~0.48 tok/char, ASCII ~0.25 tok/char.
+  function estimateTokensFloat(text) {
+    if (!text) return 0;
+    var s = String(text);
+    var total = 0;
+    for (var i = 0; i < s.length; i++) {
+      total += s.charCodeAt(i) > 127 ? 0.48 : 0.25;
+    }
+    return total;
+  }
+
+  function estimateTokensClient(text) {
+    if (!text) return 0;
+    return Math.ceil(estimateTokensFloat(text));
   }
 
   function escapeHtml(text) {
@@ -29,19 +47,41 @@
       .replace(/'/g, "&#39;");
   }
 
+  // Strictly O(n) <think>...</think> splitter (zero backtracking regexes).
   function extractThinkTags(rawText) {
     var text = String(rawText || "");
-    if (text.toLowerCase().indexOf("<think>") === -1) {
+    var lower = text.toLowerCase();
+    var firstOpen = lower.indexOf("<think>");
+    if (firstOpen === -1) {
       return { reasoning: "", answer: text };
     }
-    var parts = [];
-    var answer = text.replace(THINK_BLOCK_RE, function (_m, inner) {
-      if (inner && inner.trim()) parts.push(inner.trim());
-      return "";
-    });
+    var reasoningParts = [];
+    var answerParts = [];
+    var pos = 0;
+    while (pos < text.length) {
+      var openIdx = lower.indexOf("<think>", pos);
+      if (openIdx === -1) {
+        answerParts.push(text.slice(pos));
+        break;
+      }
+      if (openIdx > pos) {
+        answerParts.push(text.slice(pos, openIdx));
+      }
+      var innerStart = openIdx + 7;
+      var closeIdx = lower.indexOf("</think>", innerStart);
+      if (closeIdx === -1) {
+        var tail = text.slice(innerStart).trim();
+        if (tail) reasoningParts.push(tail);
+        pos = text.length;
+        break;
+      }
+      var block = text.slice(innerStart, closeIdx).trim();
+      if (block) reasoningParts.push(block);
+      pos = closeIdx + 8;
+    }
     return {
-      reasoning: parts.join("\n\n").trim(),
-      answer: answer.replace(/^\s+/, "")
+      reasoning: reasoningParts.join("\n\n").trim(),
+      answer: answerParts.join("").replace(/^\s+/, "")
     };
   }
 
@@ -80,33 +120,300 @@
     );
   }
 
+  function isWordChar(code) {
+    return (
+      (code >= 48 && code <= 57) ||
+      (code >= 65 && code <= 90) ||
+      (code >= 97 && code <= 122) ||
+      code > 127
+    );
+  }
+
+  // Strictly O(1)-bounded linear parser for [S1], [S1, S2], [W1] citation groups.
+  function parseCitationGroupAt(s, start) {
+    var maxEnd = Math.min(s.length, start + 128);
+    var closeIdx = -1;
+    for (var j = start + 1; j < maxEnd; j++) {
+      var ch = s.charAt(j);
+      if (ch === "]") {
+        closeIdx = j;
+        break;
+      }
+      if (
+        ch !== "S" &&
+        ch !== "W" &&
+        ch !== "," &&
+        ch !== ";" &&
+        ch !== " " &&
+        ch !== "\t" &&
+        (ch < "0" || ch > "9")
+      ) {
+        return null;
+      }
+    }
+    if (closeIdx === -1 || closeIdx === start + 1) return null;
+    var inner = s.slice(start + 1, closeIdx);
+    var parts = inner.split(/[,;]/);
+    var markers = [];
+    for (var k = 0; k < parts.length; k++) {
+      var token = parts[k].trim();
+      if (!token) return null;
+      var prefix = token.charAt(0);
+      if (prefix !== "S" && prefix !== "W") return null;
+      if (token.length < 2) return null;
+      for (var d = 1; d < token.length; d++) {
+        var c = token.charAt(d);
+        if (c < "0" || c > "9") return null;
+      }
+      markers.push(token);
+    }
+    return markers.length ? { markers: markers, end: closeIdx + 1 } : null;
+  }
+
+  // Linear-time inline Markdown renderer (zero catastrophic backtracking).
+  function renderInlineEscaped(s, citMap, provisional, depth) {
+    var out = [];
+    var i = 0;
+    var n = s.length;
+    var noMoreBacktick = false;
+    var noMoreDoubleStar = false;
+    var noMoreStar = false;
+    var noMoreDoubleUnder = false;
+    var noMoreUnder = false;
+    var noMoreLink = false;
+
+    while (i < n) {
+      var ch = s.charAt(i);
+
+      // 1. Inline code span `...`
+      if (ch === "`" && !noMoreBacktick) {
+        var closeTick = s.indexOf("`", i + 1);
+        if (closeTick !== -1) {
+          if (closeTick > i + 1) {
+            out.push("<code>" + s.slice(i + 1, closeTick) + "</code>");
+            i = closeTick + 1;
+            continue;
+          }
+        } else {
+          noMoreBacktick = true;
+        }
+      }
+
+      // 2. Citation markers [S1], [S1, S2], [W1] or safe Markdown links [text](https://...)
+      if (ch === "[") {
+        var citeGroup = parseCitationGroupAt(s, i);
+        if (citeGroup) {
+          var pills = [];
+          for (var cIdx = 0; cIdx < citeGroup.markers.length; cIdx++) {
+            pills.push(buildCitationPillHtml(citeGroup.markers[cIdx], citMap, provisional));
+          }
+          out.push(pills.join(" "));
+          i = citeGroup.end;
+          continue;
+        }
+        if (!noMoreLink && depth < 2) {
+          var closeBracket = s.indexOf("]", i + 1);
+          if (closeBracket === -1) {
+            noMoreLink = true;
+          } else if (s.charAt(closeBracket + 1) === "(") {
+            var closeParen = s.indexOf(")", closeBracket + 2);
+            if (closeParen !== -1) {
+              var label = s.slice(i + 1, closeBracket);
+              var url = s.slice(closeBracket + 2, closeParen).trim();
+              if (
+                label &&
+                url &&
+                url.indexOf(" ") === -1 &&
+                (url.indexOf("https://") === 0 || url.indexOf("http://") === 0)
+              ) {
+                out.push(
+                  '<a href="' +
+                    url +
+                    '" target="_blank" rel="noopener noreferrer">' +
+                    renderInlineEscaped(label, citMap, provisional, depth + 1) +
+                    "</a>"
+                );
+                i = closeParen + 1;
+                continue;
+              }
+            } else {
+              noMoreLink = true;
+            }
+          }
+        }
+      }
+
+      // 3. Bold **...** and italic *...*
+      if (ch === "*" && depth < 3) {
+        if (s.charAt(i + 1) === "*" && !noMoreDoubleStar) {
+          var closeBold = s.indexOf("**", i + 2);
+          if (closeBold !== -1) {
+            if (closeBold > i + 2) {
+              out.push(
+                "<strong>" +
+                  renderInlineEscaped(s.slice(i + 2, closeBold), citMap, provisional, depth + 1) +
+                  "</strong>"
+              );
+              i = closeBold + 2;
+              continue;
+            }
+          } else {
+            noMoreDoubleStar = true;
+          }
+        } else if (s.charAt(i + 1) !== "*" && !noMoreStar) {
+          var closeStar = s.indexOf("*", i + 1);
+          if (closeStar !== -1) {
+            if (closeStar > i + 1 && s.charAt(i + 1) !== " ") {
+              out.push(
+                "<em>" +
+                  renderInlineEscaped(s.slice(i + 1, closeStar), citMap, provisional, depth + 1) +
+                  "</em>"
+              );
+              i = closeStar + 1;
+              continue;
+            }
+          } else {
+            noMoreStar = true;
+          }
+        }
+      }
+
+      // 4. Bold __...__ and italic _..._ (word-boundary guarded to preserve snake_case)
+      if (ch === "_" && depth < 3) {
+        var prevIsWord = i > 0 && isWordChar(s.charCodeAt(i - 1));
+        if (!prevIsWord) {
+          if (s.charAt(i + 1) === "_" && !noMoreDoubleUnder) {
+            var closeDU = s.indexOf("__", i + 2);
+            if (closeDU !== -1) {
+              var afterDU = closeDU + 2 < n && isWordChar(s.charCodeAt(closeDU + 2));
+              if (closeDU > i + 2 && !afterDU) {
+                out.push(
+                  "<strong>" +
+                    renderInlineEscaped(s.slice(i + 2, closeDU), citMap, provisional, depth + 1) +
+                    "</strong>"
+                );
+                i = closeDU + 2;
+                continue;
+              }
+            } else {
+              noMoreDoubleUnder = true;
+            }
+          } else if (s.charAt(i + 1) !== "_" && !noMoreUnder) {
+            var closeU = s.indexOf("_", i + 1);
+            if (closeU !== -1) {
+              var afterU = closeU + 1 < n && isWordChar(s.charCodeAt(closeU + 1));
+              if (closeU > i + 1 && s.charAt(i + 1) !== " " && !afterU) {
+                out.push(
+                  "<em>" +
+                    renderInlineEscaped(s.slice(i + 1, closeU), citMap, provisional, depth + 1) +
+                    "</em>"
+                );
+                i = closeU + 1;
+                continue;
+              }
+            } else {
+              noMoreUnder = true;
+            }
+          }
+        }
+      }
+
+      out.push(ch);
+      i += 1;
+    }
+    return out.join("");
+  }
+
   function renderInline(raw, citMap, provisional) {
-    // 1. Escape HTML first so user/LLM text can never inject tags or scripts.
-    var s = escapeHtml(raw);
-    // 2. Inline code spans (preserve verbatim, do not parse citations inside code).
-    var codeSlots = [];
-    s = s.replace(/`([^`\n]+)`/g, function (_m, inner) {
-      var idx = codeSlots.length;
-      codeSlots.push("<code>" + inner + "</code>");
-      return "\u0000CODE" + idx + "\u0000";
+    // Escape HTML first so user/LLM text can never inject tags or scripts.
+    return renderInlineEscaped(escapeHtml(raw), citMap, provisional, 0);
+  }
+
+  function parseHeadingLine(line) {
+    var hashes = 0;
+    while (hashes < 4 && hashes < line.length && line.charAt(hashes) === "#") {
+      hashes += 1;
+    }
+    if (hashes > 0 && hashes < line.length && line.charAt(hashes) === " ") {
+      var idx = hashes;
+      while (idx < line.length && line.charAt(idx) === " ") idx += 1;
+      return { level: hashes, text: line.slice(idx) };
+    }
+    return null;
+  }
+
+  function parseUnorderedListLine(line) {
+    var idx = 0;
+    while (idx < line.length && (line.charAt(idx) === " " || line.charAt(idx) === "\t")) {
+      idx += 1;
+    }
+    if (idx + 1 < line.length) {
+      var marker = line.charAt(idx);
+      if (
+        (marker === "-" || marker === "*" || marker === "•") &&
+        (line.charAt(idx + 1) === " " || line.charAt(idx + 1) === "\t")
+      ) {
+        var textIdx = idx + 1;
+        while (
+          textIdx < line.length &&
+          (line.charAt(textIdx) === " " || line.charAt(textIdx) === "\t")
+        ) {
+          textIdx += 1;
+        }
+        return line.slice(textIdx);
+      }
+    }
+    return null;
+  }
+
+  function parseOrderedListLine(line) {
+    var idx = 0;
+    while (idx < line.length && (line.charAt(idx) === " " || line.charAt(idx) === "\t")) {
+      idx += 1;
+    }
+    var digitStart = idx;
+    while (idx < line.length && line.charAt(idx) >= "0" && line.charAt(idx) <= "9") {
+      idx += 1;
+    }
+    if (
+      idx > digitStart &&
+      idx + 1 < line.length &&
+      line.charAt(idx) === "." &&
+      (line.charAt(idx + 1) === " " || line.charAt(idx + 1) === "\t")
+    ) {
+      var textIdx = idx + 1;
+      while (
+        textIdx < line.length &&
+        (line.charAt(textIdx) === " " || line.charAt(textIdx) === "\t")
+      ) {
+        textIdx += 1;
+      }
+      return line.slice(textIdx);
+    }
+    return null;
+  }
+
+  function isTableSeparatorLine(line) {
+    var trimmed = line.trim();
+    if (trimmed.indexOf("|") === -1 || trimmed.indexOf("-") === -1) return false;
+    for (var j = 0; j < trimmed.length; j++) {
+      var c = trimmed.charAt(j);
+      if (c !== "|" && c !== "-" && c !== ":" && c !== " " && c !== "\t") {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function splitTableRow(line) {
+    var trimmed = line.trim();
+    if (trimmed.charAt(0) === "|") trimmed = trimmed.slice(1);
+    if (trimmed.length && trimmed.charAt(trimmed.length - 1) === "|") {
+      trimmed = trimmed.slice(0, -1);
+    }
+    return trimmed.split("|").map(function (cell) {
+      return cell.trim();
     });
-    // 3. Bold & italic.
-    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-    s = s.replace(/\*([^*]+)\*/g, "<em>$1</em>");
-    // 4. Citation markers [S1], [S1, S2], [W1].
-    s = s.replace(MARKER_GROUP_RE, function (_m, inner) {
-      var found = inner.match(SINGLE_MARKER_RE) || [];
-      return found
-        .map(function (mk) {
-          return buildCitationPillHtml(mk, citMap, provisional);
-        })
-        .join(" ");
-    });
-    // 5. Restore inline code spans.
-    s = s.replace(/\u0000CODE(\d+)\u0000/g, function (_m, idx) {
-      return codeSlots[Number(idx)] || "";
-    });
-    return s;
   }
 
   function renderMarkdown(rawText, citations, provisional) {
@@ -148,7 +455,8 @@
 
     for (var i = 0; i < lines.length; i++) {
       var line = lines[i];
-      if (line.trim().indexOf("```") === 0) {
+      var trimmed = line.trim();
+      if (trimmed.indexOf("```") === 0) {
         if (inCode) {
           html.push("<pre><code>" + escapeHtml(codeLines.join("\n")) + "</code></pre>");
           codeLines = [];
@@ -164,48 +472,83 @@
         codeLines.push(line);
         continue;
       }
-      if (!line.trim()) {
+      if (!trimmed) {
         flushPara();
         closeList();
         continue;
       }
-      var headingMatch = line.match(/^(#{1,4})\s+(.*)$/);
-      if (headingMatch) {
+      var heading = parseHeadingLine(line);
+      if (heading) {
         flushPara();
         closeList();
-        var lvl = Math.min(headingMatch[1].length + 2, 6);
+        var lvl = Math.min(heading.level + 2, 6);
         html.push(
-          "<h" + lvl + ">" + renderInline(headingMatch[2], citMap, provisional) + "</h" + lvl + ">"
+          "<h" + lvl + ">" + renderInline(heading.text, citMap, provisional) + "</h" + lvl + ">"
         );
         continue;
       }
-      var quoteMatch = line.match(/^>\s?(.*)$/);
-      if (quoteMatch) {
+      if (line.charAt(0) === ">") {
         flushPara();
         closeList();
-        html.push("<blockquote>" + renderInline(quoteMatch[1], citMap, provisional) + "</blockquote>");
+        var qText = line.charAt(1) === " " ? line.slice(2) : line.slice(1);
+        html.push("<blockquote>" + renderInline(qText, citMap, provisional) + "</blockquote>");
         continue;
       }
-      var ulMatch = line.match(/^\s*[-*•]\s+(.*)$/);
-      if (ulMatch) {
+      if (
+        trimmed.indexOf("|") !== -1 &&
+        i + 1 < lines.length &&
+        isTableSeparatorLine(lines[i + 1])
+      ) {
+        flushPara();
+        closeList();
+        var headers = splitTableRow(line);
+        html.push(
+          "<table><thead><tr>" +
+            headers
+              .map(function (h) {
+                return "<th>" + renderInline(h, citMap, provisional) + "</th>";
+              })
+              .join("") +
+            "</tr></thead><tbody>"
+        );
+        i += 2;
+        while (i < lines.length && lines[i].trim() && lines[i].indexOf("|") !== -1) {
+          var rowCells = splitTableRow(lines[i]);
+          html.push(
+            "<tr>" +
+              rowCells
+                .map(function (cell) {
+                  return "<td>" + renderInline(cell, citMap, provisional) + "</td>";
+                })
+                .join("") +
+              "</tr>"
+          );
+          i += 1;
+        }
+        i -= 1;
+        html.push("</tbody></table>");
+        continue;
+      }
+      var ulText = parseUnorderedListLine(line);
+      if (ulText !== null) {
         flushPara();
         if (listTag !== "ul") {
           closeList();
           listTag = "ul";
           html.push("<ul>");
         }
-        html.push("<li>" + renderInline(ulMatch[1], citMap, provisional) + "</li>");
+        html.push("<li>" + renderInline(ulText, citMap, provisional) + "</li>");
         continue;
       }
-      var olMatch = line.match(/^\s*\d+\.\s+(.*)$/);
-      if (olMatch) {
+      var olText = parseOrderedListLine(line);
+      if (olText !== null) {
         flushPara();
         if (listTag !== "ol") {
           closeList();
           listTag = "ol";
           html.push("<ol>");
         }
-        html.push("<li>" + renderInline(olMatch[1], citMap, provisional) + "</li>");
+        html.push("<li>" + renderInline(olText, citMap, provisional) + "</li>");
         continue;
       }
       closeList();
@@ -283,10 +626,32 @@
     var activeCompactedUpToId = root.dataset.compactedUpTo
       ? Number(root.dataset.compactedUpTo)
       : null;
-    var activeMode =
+    function readStoredMode() {
+      try {
+        if (window.localStorage) {
+          var saved = window.localStorage.getItem(CHAT_MODE_STORAGE_KEY);
+          if (saved === "sources_only" || saved === "assisted") {
+            return saved;
+          }
+        }
+      } catch (_e) {}
+      return null;
+    }
+
+    function persistMode(mode) {
+      if (mode !== "sources_only" && mode !== "assisted") return;
+      try {
+        if (window.localStorage) {
+          window.localStorage.setItem(CHAT_MODE_STORAGE_KEY, mode);
+        }
+      } catch (_e) {}
+    }
+
+    var serverDefaultMode =
       root.dataset.defaultMode === "sources_only" || root.dataset.defaultMode === "assisted"
         ? root.dataset.defaultMode
         : "assisted";
+    var activeMode = readStoredMode() || serverDefaultMode;
     var showTelemetryFooter = root.dataset.showTelemetry !== "false";
     var isStreaming = false;
     var isCompacting = false;
@@ -294,6 +659,7 @@
     var streamGenerationToken = 0;
 
     var scrollEl = document.getElementById("lb-chat-scroll") || document.getElementById("lb-chat-thread");
+    var scrollBottomBtn = document.getElementById("lb-scroll-to-bottom");
     var threadEl = document.getElementById("lb-chat-thread");
     var emptyEl = document.getElementById("lb-chat-empty");
     var formEl = document.getElementById("lb-chat-form");
@@ -343,6 +709,47 @@
       currentContextUsage && typeof currentContextUsage.budget === "number"
         ? currentContextUsage.budget
         : 65536;
+    var defaultReserved =
+      currentContextUsage && typeof currentContextUsage.reserved === "number"
+        ? currentContextUsage.reserved
+        : Math.min(4096, Math.floor(defaultBudget / 4));
+    var defaultSystemTokens =
+      currentContextUsage &&
+      currentContextUsage.breakdown &&
+      typeof currentContextUsage.breakdown.system === "number" &&
+      currentContextUsage.breakdown.system > 0
+        ? currentContextUsage.breakdown.system
+        : FALLBACK_SYSTEM_TOKENS;
+    var draftTokensEstimate = 0;
+    var streamingTokensFloat = 0;
+    var contextThrottleTimer = null;
+    var lastContextRenderTs = 0;
+
+    function buildEmptyConversationUsage() {
+      var sysT = defaultSystemTokens;
+      var reserved = defaultReserved;
+      var used = sysT;
+      var free = Math.max(0, defaultBudget - used - reserved);
+      var pct = Math.min(100, Math.round((used / Math.max(1, defaultBudget)) * 1000) / 10);
+      return {
+        budget: defaultBudget,
+        used: used,
+        free: free,
+        reserved: reserved,
+        percent: pct,
+        can_compact: false,
+        compacted_up_to_message_id: null,
+        has_compaction_summary: false,
+        breakdown: {
+          system: sysT,
+          sources: 0,
+          notes: 0,
+          messages: 0,
+          reserved: reserved,
+          free: free
+        }
+      };
+    }
 
     function formatCompactTokens(n) {
       var val = Math.max(0, Number(n) || 0);
@@ -367,20 +774,26 @@
       ctxCompactBtn.disabled = !canCompact;
     }
 
-    function renderContextUsage(usage) {
-      if (!usage || typeof usage !== "object") return;
-      currentContextUsage = usage;
-      if (typeof usage.compacted_up_to_message_id === "number") {
-        activeCompactedUpToId = usage.compacted_up_to_message_id;
-        root.dataset.compactedUpTo = String(activeCompactedUpToId);
-      } else if (usage.compacted_up_to_message_id === null) {
-        activeCompactedUpToId = null;
-        root.dataset.compactedUpTo = "";
-      }
-
-      var budget = Math.max(1, Number(usage.budget) || defaultBudget);
-      var used = Math.max(0, Number(usage.used) || 0);
-      var pct = Math.min(100, Math.max(0, Number(usage.percent) || 0));
+    function renderEffectiveContextUsage() {
+      var base = currentContextUsage || buildEmptyConversationUsage();
+      var bd = base.breakdown || {};
+      var budget = Math.max(1, Number(base.budget) || defaultBudget);
+      var sysT = Math.max(0, Number(bd.system) || 0);
+      var srcT = Math.max(0, Number(bd.sources) || 0);
+      var notesT = Math.max(0, Number(bd.notes) || 0);
+      var reserved = Math.max(
+        0,
+        typeof bd.reserved === "number"
+          ? bd.reserved
+          : typeof base.reserved === "number"
+          ? base.reserved
+          : defaultReserved
+      );
+      var liveDelta = Math.max(0, draftTokensEstimate) + Math.ceil(Math.max(0, streamingTokensFloat));
+      var msgT = Math.max(0, Number(bd.messages) || 0) + liveDelta;
+      var used = sysT + srcT + notesT + msgT;
+      var free = Math.max(0, budget - used - reserved);
+      var pct = Math.min(100, Math.max(0, Math.round((used / budget) * 1000) / 10));
       var pctDisplay = pct >= 10 ? Math.round(pct) + "%" : pct.toFixed(1).replace(/\.0$/, "") + "%";
 
       if (ctxPctEl) ctxPctEl.textContent = pctDisplay;
@@ -404,9 +817,16 @@
       }
       if (ctxPopPctEl) ctxPopPctEl.textContent = pctDisplay;
 
-      var bd = usage.breakdown || {};
+      var effBd = {
+        system: sysT,
+        sources: srcT,
+        notes: notesT,
+        messages: msgT,
+        reserved: reserved,
+        free: free
+      };
       ["system", "sources", "notes", "messages", "reserved"].forEach(function (segKey) {
-        var val = Math.max(0, Number(bd[segKey]) || 0);
+        var val = Math.max(0, Number(effBd[segKey]) || 0);
         if (ctxSegbarEl) {
           var segEl = ctxSegbarEl.querySelector('[data-seg="' + segKey + '"]');
           if (segEl) {
@@ -420,11 +840,60 @@
         ["system", "sources", "notes", "messages", "reserved", "free"].forEach(function (k) {
           var el = ctxBreakdownEl.querySelector('[data-val="' + k + '"]');
           if (el) {
-            el.textContent = formatCompactTokens(bd[k] || 0);
+            el.textContent = formatCompactTokens(effBd[k] || 0);
           }
         });
       }
       updateCompactButtonState();
+    }
+
+    function cancelContextThrottle() {
+      if (contextThrottleTimer !== null) {
+        window.clearTimeout(contextThrottleTimer);
+        contextThrottleTimer = null;
+      }
+    }
+
+    function scheduleContextUsageUpdate() {
+      var now = Date.now();
+      var elapsed = now - lastContextRenderTs;
+      if (elapsed >= CONTEXT_UPDATE_INTERVAL_MS) {
+        cancelContextThrottle();
+        lastContextRenderTs = now;
+        renderEffectiveContextUsage();
+      } else if (contextThrottleTimer === null) {
+        contextThrottleTimer = window.setTimeout(function () {
+          contextThrottleTimer = null;
+          lastContextRenderTs = Date.now();
+          renderEffectiveContextUsage();
+        }, CONTEXT_UPDATE_INTERVAL_MS - elapsed);
+      }
+    }
+
+    function renderContextUsage(usage) {
+      if (!usage || typeof usage !== "object") return;
+      currentContextUsage = usage;
+      if (typeof usage.budget === "number" && usage.budget > 0) {
+        defaultBudget = usage.budget;
+      }
+      if (typeof usage.reserved === "number" && usage.reserved >= 0) {
+        defaultReserved = usage.reserved;
+      }
+      if (
+        usage.breakdown &&
+        typeof usage.breakdown.system === "number" &&
+        usage.breakdown.system > 0
+      ) {
+        defaultSystemTokens = usage.breakdown.system;
+      }
+      if (typeof usage.compacted_up_to_message_id === "number") {
+        activeCompactedUpToId = usage.compacted_up_to_message_id;
+        root.dataset.compactedUpTo = String(activeCompactedUpToId);
+      } else if (usage.compacted_up_to_message_id === null) {
+        activeCompactedUpToId = null;
+        root.dataset.compactedUpTo = "";
+      }
+      renderEffectiveContextUsage();
     }
 
     function setContextPopoverOpen(open) {
@@ -435,25 +904,7 @@
 
     function refreshContextUsage() {
       if (!activeConversationId) {
-        var reserved = Math.min(4096, Math.floor(defaultBudget / 4));
-        renderContextUsage({
-          budget: defaultBudget,
-          used: 0,
-          free: Math.max(0, defaultBudget - reserved),
-          reserved: reserved,
-          percent: 0,
-          can_compact: false,
-          compacted_up_to_message_id: null,
-          has_compaction_summary: false,
-          breakdown: {
-            system: 0,
-            sources: 0,
-            notes: 0,
-            messages: 0,
-            reserved: reserved,
-            free: Math.max(0, defaultBudget - reserved)
-          }
-        });
+        renderContextUsage(buildEmptyConversationUsage());
         return;
       }
       var qs =
@@ -476,7 +927,12 @@
         ev.stopPropagation();
         var willOpen = ctxPopoverEl.hidden;
         setContextPopoverOpen(willOpen);
-        if (willOpen) refreshContextUsage();
+        if (willOpen) {
+          renderEffectiveContextUsage();
+          if (activeConversationId && !isStreaming) {
+            refreshContextUsage();
+          }
+        }
       });
       document.addEventListener("click", function (ev) {
         if (!ctxPopoverEl.hidden && ctxWrapEl && !ctxWrapEl.contains(ev.target)) {
@@ -563,25 +1019,89 @@
       notesToggleEl.addEventListener("change", refreshContextUsage);
     }
 
-    function isNearBottom() {
-      if (!scrollEl) return true;
-      var distance = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
-      return distance < 120;
+    var isAutoScrollPinned = true;
+    var scrollRafId = null;
+
+    function distanceFromBottom() {
+      if (!scrollEl) return 0;
+      return scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
+    }
+
+    function updateScrollToBottomBtn() {
+      if (!scrollBottomBtn) return;
+      scrollBottomBtn.hidden = !(isStreaming && !isAutoScrollPinned);
+    }
+
+    function syncAutoScrollPin() {
+      if (!scrollEl) return;
+      var dist = distanceFromBottom();
+      isAutoScrollPinned = dist <= AUTO_SCROLL_THRESHOLD_PX;
+      updateScrollToBottomBtn();
+    }
+
+    function scheduleAutoScroll() {
+      if (!isAutoScrollPinned || !scrollEl || scrollRafId !== null) return;
+      var raf =
+        typeof window.requestAnimationFrame === "function"
+          ? window.requestAnimationFrame
+          : function (cb) { return window.setTimeout(cb, 16); };
+      scrollRafId = raf(function () {
+        scrollRafId = null;
+        if (!isAutoScrollPinned || !scrollEl) return;
+        scrollEl.scrollTop = scrollEl.scrollHeight;
+        updateScrollToBottomBtn();
+      });
     }
 
     function scrollToBottom(opts) {
       if (!scrollEl) return;
       var force = Boolean(opts && opts.force);
       var smooth = Boolean(opts && opts.smooth) && !prefersReducedMotion();
-      if (!force && !isNearBottom()) return;
-      if (typeof scrollEl.scrollTo === "function") {
+      if (force) {
+        isAutoScrollPinned = true;
+        updateScrollToBottomBtn();
+      } else if (!isAutoScrollPinned) {
+        return;
+      }
+      if (smooth && typeof scrollEl.scrollTo === "function") {
         scrollEl.scrollTo({
           top: scrollEl.scrollHeight,
-          behavior: smooth ? "smooth" : "auto"
+          behavior: "smooth"
         });
       } else {
         scrollEl.scrollTop = scrollEl.scrollHeight;
       }
+    }
+
+    if (scrollEl) {
+      scrollEl.addEventListener("scroll", syncAutoScrollPin, { passive: true });
+      scrollEl.addEventListener(
+        "wheel",
+        function (ev) {
+          if (ev && ev.deltaY < 0 && distanceFromBottom() > AUTO_SCROLL_THRESHOLD_PX) {
+            isAutoScrollPinned = false;
+            updateScrollToBottomBtn();
+          } else {
+            window.requestAnimationFrame(syncAutoScrollPin);
+          }
+        },
+        { passive: true }
+      );
+      scrollEl.addEventListener(
+        "touchmove",
+        function () {
+          window.requestAnimationFrame(syncAutoScrollPin);
+        },
+        { passive: true }
+      );
+    }
+
+    if (scrollBottomBtn) {
+      scrollBottomBtn.addEventListener("click", function () {
+        isAutoScrollPinned = true;
+        updateScrollToBottomBtn();
+        scrollToBottom({ force: true, smooth: false });
+      });
     }
 
     function setStatus(text, state) {
@@ -607,6 +1127,7 @@
         window.lbSetStreaming(isStreaming);
       }
       updateCompactButtonState();
+      updateScrollToBottomBtn();
     }
 
     function setConversationGenerating(convId, generating) {
@@ -756,9 +1277,8 @@
 
       var contentEl = document.createElement("div");
       contentEl.className = "lb-reasoning-content";
-      if (initialReasoning) {
-        contentEl.textContent = initialReasoning;
-      }
+      var reasoningTextNode = document.createTextNode(initialReasoning || "");
+      contentEl.appendChild(reasoningTextNode);
 
       inner.appendChild(contentEl);
       collapse.appendChild(inner);
@@ -778,12 +1298,25 @@
         setOpen(block.dataset.open !== "true");
       });
 
+      function appendReasoning(chunk) {
+        if (chunk) {
+          reasoningTextNode.appendData(chunk);
+        }
+      }
+
+      function setReasoningText(fullText) {
+        reasoningTextNode.data = fullText || "";
+      }
+
       return {
         el: block,
         toggle: toggle,
         labelEl: labelEl,
         metaEl: metaEl,
         contentEl: contentEl,
+        textNode: reasoningTextNode,
+        appendReasoning: appendReasoning,
+        setReasoningText: setReasoningText,
         setOpen: setOpen,
         wasUserToggled: function () { return userToggled; }
       };
@@ -825,9 +1358,18 @@
       var animate = Boolean(opts && opts.animate);
       var article = document.createElement("article");
       article.className =
-        "lb-chat-msg " +
+        "lb-chat-msg lb-msg " +
         (msg.role === "user" ? "lb-chat-msg-user" : "lb-chat-msg-assistant") +
         (animate ? " lb-msg-enter" : "");
+      if (animate) {
+        article.addEventListener(
+          "animationend",
+          function () {
+            article.classList.remove("lb-msg-enter");
+          },
+          { once: true }
+        );
+      }
       if (msg.id) article.dataset.messageId = String(msg.id);
 
       var head = document.createElement("div");
@@ -885,7 +1427,7 @@
       }
 
       var body = document.createElement("div");
-      body.className = "lb-chat-body";
+      body.className = "lb-chat-body lb-msg-body";
       if (msg.role === "user") {
         body.textContent = answerText;
       } else {
@@ -985,19 +1527,34 @@
       scrollToBottom({ force: true, smooth: false });
     }
 
-    function setMode(mode) {
-      activeMode = mode;
+    function syncModeButtons(mode) {
       root.querySelectorAll(".lb-mode-btn").forEach(function (btn) {
-        btn.setAttribute("aria-pressed", btn.dataset.mode === mode ? "true" : "false");
+        var isSelected = btn.dataset.mode === mode;
+        btn.classList.toggle("is-active", isSelected);
+        btn.setAttribute("aria-pressed", isSelected ? "true" : "false");
       });
-      refreshContextUsage();
+    }
+
+    function setMode(mode, opts) {
+      var normalized = mode === "sources_only" || mode === "assisted" ? mode : "assisted";
+      activeMode = normalized;
+      if (!opts || opts.persist !== false) {
+        persistMode(normalized);
+      }
+      syncModeButtons(normalized);
+      if (!opts || opts.refresh !== false) {
+        refreshContextUsage();
+      }
     }
 
     root.querySelectorAll(".lb-mode-btn").forEach(function (btn) {
       btn.addEventListener("click", function () {
-        setMode(btn.dataset.mode || "sources_only");
+        setMode(btn.dataset.mode || "sources_only", { persist: true, refresh: true });
       });
     });
+
+    // Apply restored localStorage mode (or server default) to buttons immediately.
+    syncModeButtons(activeMode);
 
     function syncConversationUrl(convId) {
       if (!window.history || typeof window.history.replaceState !== "function") return;
@@ -1069,10 +1626,14 @@
         // Detach only the client SSE reader; background generation keeps running on server.
         detachActiveStream();
       }
+      cancelContextThrottle();
+      streamingTokensFloat = 0;
       activeConversationId = convId;
       activeCompactedUpToId = null;
       root.dataset.conversationId = convId ? String(convId) : "";
       root.dataset.compactedUpTo = "";
+      activeMode = readStoredMode() || serverDefaultMode;
+      syncModeButtons(activeMode);
       setActiveSidebarConversation(convId);
       syncConversationUrl(convId);
       if (!convId) {
@@ -1226,6 +1787,11 @@
       var targetConvId = opts && opts.conversationId ? Number(opts.conversationId) : activeConversationId;
       var startedAt = Date.now();
       var reasoningFinished = false;
+      var reasoningStarted = false;
+      var hasInlineThink = false;
+      var markdownTimer = null;
+      var lastMarkdownRenderTs = 0;
+      var markdownDirty = false;
       var timerHandle = window.setInterval(function () {
         if (streamToken !== streamGenerationToken) return;
         var elapsed = Date.now() - startedAt;
@@ -1242,6 +1808,64 @@
           assistantNodes.reasoningNodes.metaEl.hidden = false;
         }
       }, 200);
+
+      function cancelMarkdownTimer() {
+        if (markdownTimer !== null) {
+          window.clearTimeout(markdownTimer);
+          markdownTimer = null;
+        }
+      }
+
+      function flushMarkdownRender(isFinal, citationsList) {
+        cancelMarkdownTimer();
+        markdownDirty = false;
+        lastMarkdownRenderTs = Date.now();
+        var answerText = assistantState.content;
+        if (hasInlineThink) {
+          var parsed = extractThinkTags(assistantState.content);
+          if (parsed.reasoning && assistantNodes.reasoningNodes) {
+            revealReasoningSelector();
+            var merged = assistantState.reasoning
+              ? assistantState.reasoning + "\n" + parsed.reasoning
+              : parsed.reasoning;
+            assistantNodes.reasoningNodes.el.hidden = false;
+            assistantNodes.reasoningNodes.setReasoningText(merged);
+            if (isFinal) {
+              assistantNodes.reasoningNodes.el.classList.remove("is-thinking");
+              assistantNodes.reasoningNodes.labelEl.textContent = window._("chat.reasoning.title");
+              if (!assistantNodes.reasoningNodes.wasUserToggled()) {
+                assistantNodes.reasoningNodes.setOpen(false);
+              }
+            }
+          }
+          answerText = parsed.answer;
+        }
+        assistantNodes.body.innerHTML = renderMarkdown(
+          answerText,
+          citationsList || [],
+          !isFinal
+        );
+        if (isFinal) {
+          bindCitationClicks(assistantNodes.body);
+        }
+        scheduleAutoScroll();
+      }
+
+      function scheduleMarkdownRender() {
+        markdownDirty = true;
+        var now = Date.now();
+        var elapsed = now - lastMarkdownRenderTs;
+        if (elapsed >= MARKDOWN_RENDER_INTERVAL_MS) {
+          flushMarkdownRender(false, null);
+        } else if (markdownTimer === null) {
+          markdownTimer = window.setTimeout(function () {
+            markdownTimer = null;
+            if (streamToken === streamGenerationToken && markdownDirty) {
+              flushMarkdownRender(false, null);
+            }
+          }, MARKDOWN_RENDER_INTERVAL_MS - elapsed);
+        }
+      }
 
       function stopThinkingPhase(finalizing) {
         if (assistantNodes.thinkingNodes) {
@@ -1315,36 +1939,36 @@
                 insertCompactionDividerAfter(activeCompactedUpToId);
               }
             } else if (evName === "reasoning") {
+              var rDelta = evData.delta || "";
               revealReasoningSelector();
-              assistantState.reasoning += evData.delta || "";
+              assistantState.reasoning += rDelta;
+              streamingTokensFloat += estimateTokensFloat(rDelta);
+              scheduleContextUsageUpdate();
               if (assistantNodes.thinkingNodes) {
                 assistantNodes.thinkingNodes.el.hidden = true;
               }
               if (assistantNodes.reasoningNodes) {
-                assistantNodes.reasoningNodes.el.hidden = false;
-                assistantNodes.reasoningNodes.el.classList.add("is-thinking");
-                assistantNodes.reasoningNodes.labelEl.textContent = window._("chat.thinking");
-                assistantNodes.reasoningNodes.contentEl.textContent = assistantState.reasoning;
+                if (!reasoningStarted) {
+                  reasoningStarted = true;
+                  assistantNodes.reasoningNodes.el.hidden = false;
+                  assistantNodes.reasoningNodes.el.classList.add("is-thinking");
+                  assistantNodes.reasoningNodes.labelEl.textContent = window._("chat.thinking");
+                }
+                assistantNodes.reasoningNodes.appendReasoning(rDelta);
               }
-              scrollToBottom({ force: false, smooth: false });
+              scheduleAutoScroll();
             } else if (evName === "token") {
+              var tDelta = evData.delta || "";
               stopThinkingPhase(false);
-              assistantState.content += evData.delta || "";
-              var parsedLive = extractThinkTags(assistantState.content);
-              if (parsedLive.reasoning && assistantNodes.reasoningNodes) {
-                revealReasoningSelector();
-                var merged = assistantState.reasoning
-                  ? assistantState.reasoning + "\n" + parsedLive.reasoning
-                  : parsedLive.reasoning;
-                assistantNodes.reasoningNodes.el.hidden = false;
-                assistantNodes.reasoningNodes.contentEl.textContent = merged;
+              assistantState.content += tDelta;
+              if (!hasInlineThink && tDelta.indexOf("<") !== -1) {
+                if (assistantState.content.toLowerCase().indexOf("<think>") !== -1) {
+                  hasInlineThink = true;
+                }
               }
-              assistantNodes.body.innerHTML = renderMarkdown(
-                parsedLive.answer,
-                [],
-                true
-              );
-              scrollToBottom({ force: false, smooth: false });
+              streamingTokensFloat += estimateTokensFloat(tDelta);
+              scheduleContextUsageUpdate();
+              scheduleMarkdownRender();
             } else if (evName === "citations") {
               stopThinkingPhase(true);
               assistantState.id = evData.message_id || null;
@@ -1353,31 +1977,17 @@
               assistantNodes.el.dataset.messageId = assistantState.id
                 ? String(assistantState.id)
                 : "";
-              var parsedFinal = extractThinkTags(assistantState.content);
-              if (parsedFinal.reasoning && assistantNodes.reasoningNodes) {
-                var mergedFinal = assistantState.reasoning
-                  ? assistantState.reasoning + "\n" + parsedFinal.reasoning
-                  : parsedFinal.reasoning;
-                assistantNodes.reasoningNodes.el.hidden = false;
-                assistantNodes.reasoningNodes.contentEl.textContent = mergedFinal;
-                assistantNodes.reasoningNodes.el.classList.remove("is-thinking");
-                assistantNodes.reasoningNodes.labelEl.textContent = window._("chat.reasoning.title");
-                if (!assistantNodes.reasoningNodes.wasUserToggled()) {
-                  assistantNodes.reasoningNodes.setOpen(false);
-                }
-              }
-              assistantNodes.body.innerHTML = renderMarkdown(
-                parsedFinal.answer,
-                assistantState.citations,
-                false
-              );
-              bindCitationClicks(assistantNodes.body);
+              flushMarkdownRender(true, assistantState.citations);
               renderUsedSources(assistantNodes.footer, assistantState.sources);
               assistantNodes.warnBadge.hidden = !Boolean(evData.has_invalid);
               attachSaveAnswerButton(assistantNodes.actionsWrap, assistantState);
-              scrollToBottom({ force: false, smooth: true });
             } else if (evName === "done") {
               stopThinkingPhase(true);
+              cancelContextThrottle();
+              streamingTokensFloat = 0;
+              if (markdownDirty) {
+                flushMarkdownRender(true, assistantState.citations);
+              }
               if (evData.idle && isReconnect) {
                 assistantNodes.el.remove();
                 if (targetConvId) {
@@ -1401,20 +2011,32 @@
                 syncConversationUrl(activeConversationId);
                 setConversationGenerating(activeConversationId, false);
               }
-              if (evData.telemetry && assistantNodes.telemetryEl) {
-                renderTelemetryFooter(assistantNodes.telemetryEl, evData.telemetry);
+              var doneTelemetry =
+                evData.telemetry ||
+                (evData.provenance && typeof evData.provenance === "object"
+                  ? evData.provenance.telemetry
+                  : null);
+              if (doneTelemetry && assistantNodes.telemetryEl) {
+                renderTelemetryFooter(assistantNodes.telemetryEl, doneTelemetry);
               }
               if (evData.context_usage) {
                 renderContextUsage(evData.context_usage);
+              } else {
+                renderEffectiveContextUsage();
               }
               setStatus(evData.stopped ? window._("chat.stopped") : "", "");
               setStreamingState(false);
+              scheduleAutoScroll();
             } else if (evName === "error") {
               stopThinkingPhase(true);
+              cancelMarkdownTimer();
+              cancelContextThrottle();
+              streamingTokensFloat = 0;
               assistantNodes.el.remove();
               if (targetConvId) {
                 setConversationGenerating(targetConvId, false);
               }
+              renderEffectiveContextUsage();
               setStatus(evData.detail || window._("chat.error.provider_failed"), "error");
               setStreamingState(false);
             }
@@ -1426,17 +2048,25 @@
         }
         if (streamToken === streamGenerationToken) {
           stopThinkingPhase(true);
+          cancelMarkdownTimer();
+          cancelContextThrottle();
+          streamingTokensFloat = 0;
           assistantNodes.el.remove();
+          renderEffectiveContextUsage();
           setStatus(window._("chat.error.provider_failed"), "error");
         }
       } finally {
+        cancelMarkdownTimer();
         if (timerHandle) {
           window.clearInterval(timerHandle);
           timerHandle = null;
         }
         if (streamToken === streamGenerationToken) {
+          cancelContextThrottle();
+          streamingTokensFloat = 0;
           activeStreamAbort = null;
           setStreamingState(false);
+          renderEffectiveContextUsage();
           if (inputEl) {
             inputEl.focus();
           }
@@ -1449,6 +2079,8 @@
       if (!convId || isStreaming) return;
       var myToken = ++streamGenerationToken;
       activeStreamAbort = typeof AbortController === "function" ? new AbortController() : null;
+      isAutoScrollPinned = true;
+      streamingTokensFloat = 0;
       setStreamingState(true);
       setConversationGenerating(convId, true);
       setStatus("", "");
@@ -1499,7 +2131,11 @@
       if (isStreaming || !text.trim()) return;
       var myToken = ++streamGenerationToken;
       activeStreamAbort = typeof AbortController === "function" ? new AbortController() : null;
+      isAutoScrollPinned = true;
+      draftTokensEstimate = 0;
+      streamingTokensFloat = estimateTokensFloat(text) + 8;
       setStreamingState(true);
+      renderEffectiveContextUsage();
       setStatus("", "");
 
       if (emptyEl) emptyEl.hidden = true;
@@ -1518,7 +2154,7 @@
       };
       var assistantNodes = createMessageElement(assistantState, { provisional: true, animate: true });
       threadEl.appendChild(assistantNodes.el);
-      scrollToBottom({ force: true, smooth: true });
+      scrollToBottom({ force: true, smooth: false });
 
       try {
         var reasoningEffort =
@@ -1553,6 +2189,8 @@
           if (res.status === 409) {
             userNodes.el.remove();
           }
+          streamingTokensFloat = 0;
+          renderEffectiveContextUsage();
           setStatus(errData.detail || window._("chat.error.provider_failed"), "error");
           setStreamingState(false);
           return;
@@ -1569,6 +2207,8 @@
         if (err && err.name === "AbortError") return;
         if (myToken === streamGenerationToken) {
           assistantNodes.el.remove();
+          streamingTokensFloat = 0;
+          renderEffectiveContextUsage();
           setStatus(window._("chat.error.provider_failed"), "error");
           setStreamingState(false);
         }
@@ -1594,12 +2234,17 @@
     }
 
     if (formEl && inputEl) {
+      inputEl.addEventListener("input", function () {
+        draftTokensEstimate = estimateTokensClient(inputEl.value);
+        renderEffectiveContextUsage();
+      });
       formEl.addEventListener("submit", function (ev) {
         ev.preventDefault();
         if (isStreaming) return;
         var val = inputEl.value;
         if (!val.trim()) return;
         inputEl.value = "";
+        draftTokensEstimate = 0;
         sendChatMessage(val);
       });
       inputEl.addEventListener("keydown", function (ev) {
@@ -1609,6 +2254,7 @@
           var val = inputEl.value;
           if (!val.trim()) return;
           inputEl.value = "";
+          draftTokensEstimate = 0;
           sendChatMessage(val);
         }
       });

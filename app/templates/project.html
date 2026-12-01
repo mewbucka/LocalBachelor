@@ -80,14 +80,24 @@
            data-supports-reasoning="{{ 'true' if chat_supports_reasoning else 'false' }}"
            data-default-mode="{{ _default_mode }}"
            data-show-telemetry="{{ 'true' if show_telemetry_footer|default(true) else 'false' }}">
-    <div class="lb-chat-scroll" id="lb-chat-scroll">
-      <div class="lb-chat-scroll-inner">
-        <div class="lb-chat-empty" id="lb-chat-empty"{% if initial_messages %} hidden{% endif %}>
-          <h3>{{ _("chat.empty_title") }}</h3>
-          <p>{{ _("chat.empty_hint") }}</p>
+    <div class="lb-chat-viewport">
+      <div class="lb-chat-scroll" id="lb-chat-scroll">
+        <div class="lb-chat-scroll-inner">
+          <div class="lb-chat-empty" id="lb-chat-empty"{% if initial_messages %} hidden{% endif %}>
+            <h3>{{ _("chat.empty_title") }}</h3>
+            <p>{{ _("chat.empty_hint") }}</p>
+          </div>
+          <div class="lb-chat-thread" id="lb-chat-thread" aria-live="polite"></div>
         </div>
-        <div class="lb-chat-thread" id="lb-chat-thread" aria-live="polite"></div>
       </div>
+      <button type="button"
+              class="lb-scroll-bottom-btn"
+              id="lb-scroll-to-bottom"
+              aria-label="{{ _('chat.scroll_to_bottom') }}"
+              title="{{ _('chat.scroll_to_bottom') }}"
+              hidden>
+        <span aria-hidden="true">↓</span>
+      </button>
     </div>
 
     <div class="lb-chat-composer-wrap">
@@ -95,11 +105,11 @@
         <div class="lb-chat-controls">
           <div class="lb-mode-switch" role="group" aria-label="{{ _('chat.mode.label') }}">
             <button type="button"
-                    class="lb-toggle-btn lb-mode-btn"
+                    class="lb-toggle-btn lb-mode-btn{% if _default_mode == 'sources_only' %} is-active{% endif %}"
                     data-mode="sources_only"
                     aria-pressed="{{ 'true' if _default_mode == 'sources_only' else 'false' }}">{{ _("chat.mode.sources_only") }}</button>
             <button type="button"
-                    class="lb-toggle-btn lb-mode-btn"
+                    class="lb-toggle-btn lb-mode-btn{% if _default_mode == 'assisted' %} is-active{% endif %}"
                     data-mode="assisted"
                     aria-pressed="{{ 'true' if _default_mode == 'assisted' else 'false' }}">{{ _("chat.mode.assisted") }}</button>
           </div>
@@ -207,7 +217,7 @@
 
   <script type="application/json" id="lb-chat-initial-messages">{{ initial_messages|tojson }}</script>
   <script type="application/json" id="lb-chat-initial-context">{{ initial_context_usage|tojson }}</script>
-  <script src="/static/chat.js" defer></script>
+  <script src="{{ static_url('chat.js') }}" defer></script>
 </div>
 {% endblock %}
 

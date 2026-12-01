@@ -270,6 +270,7 @@
   "chat.stop": "Stop",
   "chat.stopping": "Stopping…",
   "chat.stopped": "Generation stopped",
+  "chat.scroll_to_bottom": "Scroll to bottom",
   "chat.generating_indicator": "Generating in background",
   "chat.sending": "Generating response…",
   "chat.wait_for_response": "Wait for the response to finish",

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import re
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 
 from app.db.vec import ensure_virtual_tables
@@ -121,7 +125,10 @@ def test_project_chat_ui_renders_modes_conversations_and_static_js(config_file):
         assert "Sources only" in html_en
         assert "Chat + sources" in html_en
         assert "Bear cameras" in html_en
-        assert 'src="/static/chat.js"' in html_en
+        assert re.search(r'href="/static/style\.css\?v=\d+"', html_en)
+        assert re.search(r'src="/static/chat\.js\?v=\d+"', html_en)
+        assert 'id="lb-scroll-to-bottom"' in html_en
+        assert 'aria-label="Scroll to bottom"' in html_en
         assert "128 camera traps [S1] and [S9]." in html_en
         assert "Wait for the response to finish" in html_en
         assert "Enter a project name" in html_en
@@ -137,6 +144,7 @@ def test_project_chat_ui_renders_modes_conversations_and_static_js(config_file):
         assert "Роздуми" in html_uk
         assert "Зачекайте завершення відповіді" in html_uk
         assert "Введіть назву проєкту" in html_uk
+        assert 'aria-label="Прокрутити вниз"' in html_uk
 
 
 def test_sidebar_chat_tree_nests_only_under_active_project_and_respects_selection(config_file):
@@ -175,3 +183,65 @@ def test_sidebar_chat_tree_nests_only_under_active_project_and_respects_selectio
         assert f'id="lb-sidebar-chats" data-project-id="{p2_id}"' in html_p2
         assert "Other project chat" in html_p2
         assert "First chat" not in html_p2
+
+
+def test_streaming_perf_smart_scroll_mode_persistence_live_context_and_cache_busting(config_file):
+    app = create_app(config_file)
+    Base.metadata.create_all(app.state.engine)
+    ensure_virtual_tables(app.state.engine)
+    stamp_alembic_head(app.state.engine)
+
+    session = app.state.session_factory()
+    try:
+        alice = UserRepository(session, None).create(
+            "alice", "alice-pass-1", role="user", lang="en"
+        )
+        empty_proj = ProjectRepository(session, alice.id).create("Fresh Empty Project")
+        session.commit()
+        empty_pid = empty_proj.id
+    finally:
+        session.close()
+
+    static_dir = Path(__file__).resolve().parent.parent / "app" / "static"
+    css_mtime = int((static_dir / "style.css").stat().st_mtime)
+    js_mtime = int((static_dir / "chat.js").stat().st_mtime)
+
+    with TestClient(app) as client:
+        client.post("/api/auth/login", json={"username": "alice", "password": "alice-pass-1"})
+        html = client.get(f"/projects/{empty_pid}").text
+
+        # Asset cache-busting query params match file mtimes and still serve 200.
+        assert f'href="/static/style.css?v={css_mtime}"' in html
+        assert f'src="/static/chat.js?v={js_mtime}"' in html
+        assert client.get(f"/static/style.css?v={css_mtime}").status_code == 200
+        assert client.get(f"/static/chat.js?v={js_mtime}").status_code == 200
+
+        # Brand-new 0-message conversation ships non-zero estimated system prompt + budget.
+        ctx_match = re.search(
+            r'<script type="application/json" id="lb-chat-initial-context">(.*?)</script>',
+            html,
+            flags=re.DOTALL,
+        )
+        assert ctx_match is not None
+        init_ctx = json.loads(ctx_match.group(1))
+        assert init_ctx["budget"] == 65536
+        assert init_ctx["breakdown"]["system"] > 0
+        assert init_ctx["used"] == init_ctx["breakdown"]["system"]
+        assert init_ctx["free"] > 0
+
+        # Active mode toggle renders both is-active and aria-pressed.
+        assert 'lb-mode-btn is-active"' in html
+
+        # Inspect chat.js contracts: O(1) appendData, 120ms render throttle,
+        # smart auto-scroll (56px, rAF), persistent lb_chat_mode, and live token estimator.
+        js = client.get("/static/chat.js").text
+        assert "appendData(" in js
+        assert "MARKDOWN_RENDER_INTERVAL_MS = 120" in js
+        assert "CONTEXT_UPDATE_INTERVAL_MS = 150" in js
+        assert "AUTO_SCROLL_THRESHOLD_PX = 56" in js
+        assert "isAutoScrollPinned" in js
+        assert "requestAnimationFrame" in js
+        assert 'CHAT_MODE_STORAGE_KEY = "lb_chat_mode"' in js
+        assert "estimateTokensClient" in js
+        assert "THINK_BLOCK_RE" not in js
+        assert "lb-scroll-to-bottom" in js

@@ -56,6 +56,7 @@ LANG_COOKIE_TTL_SECONDS = 365 * 24 * 60 * 60
 
 _CATALOGS_DIR = Path(__file__).resolve().parent / "catalogs"
 _TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
+_STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
 
 @cache
@@ -195,12 +196,23 @@ def jinja_catalog_json(context) -> str:
     return payload.replace("<", "\\u003c")
 
 
+def jinja_static_url(filename: str) -> str:
+    """Return ``/static/<filename>?v=<mtime>`` for lightweight asset cache-busting."""
+    clean = filename.lstrip("/")
+    asset_path = _STATIC_DIR / clean
+    try:
+        mtime = int(asset_path.stat().st_mtime)
+    except OSError:
+        return f"/static/{clean}"
+    return f"/static/{clean}?v={mtime}"
+
+
 def create_templates() -> Jinja2Templates:
     """The shared template env with the i18n globals registered.
 
     Wired onto ``app.state.templates`` by the app factory; all HTML
     routes render through it so ``_()`` / ``i18n_catalog_json()`` /
-    ``jinja_locale()`` are available in every template.
+    ``jinja_locale()`` / ``static_url()`` are available in every template.
     """
     templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
     templates.env.globals["_"] = jinja_translate
@@ -210,6 +222,7 @@ def create_templates() -> Jinja2Templates:
     # header logout form in base.html, the login form, the setup form, and
     # the admin forms).
     templates.env.globals["csrf_token"] = jinja_csrf_token
+    templates.env.globals["static_url"] = jinja_static_url
     return templates
 
 

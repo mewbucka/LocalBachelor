@@ -16,7 +16,7 @@ from app.core.auth import get_current_user
 from app.db.session import get_db
 from app.i18n import request_locale, translate
 from app.models import Project, User
-from app.providers.common import detect_reasoning_support
+from app.providers.common import detect_reasoning_support, estimate_tokens_fallback
 from app.repositories.conversations import ConversationRepository
 from app.repositories.messages import MessageRepository
 from app.repositories.projects import ProjectRepository
@@ -26,11 +26,13 @@ from app.services.chat import (
     compute_context_usage,
     estimate_conversation_context_usage,
     resolve_user_auto_compact_threshold,
+    resolve_user_chat_max_output_tokens,
     resolve_user_chat_model_info,
     resolve_user_context_budget,
     resolve_user_default_chat_mode,
     resolve_user_show_telemetry_footer,
 )
+from app.services.prompts import render_system_prompt, resolve_system_prompt
 
 router = APIRouter(tags=["projects"])
 
@@ -215,12 +217,15 @@ def project_page(
             conversation_id=active_conv.id,
         )
     else:
+        prompt_tpl = resolve_system_prompt(db, default_chat_mode)
+        base_system = render_system_prompt(prompt_tpl.template, sources_block="", notes_block="")
         initial_context_usage = compute_context_usage(
             budget=resolve_user_context_budget(db, user.id),
-            system_tokens=0,
+            system_tokens=estimate_tokens_fallback(base_system),
             sources_tokens=0,
             notes_tokens=0,
             messages_tokens=0,
+            max_tokens=resolve_user_chat_max_output_tokens(db, user.id),
             auto_compact_threshold_pct=resolve_user_auto_compact_threshold(db, user.id),
             can_compact=False,
         )

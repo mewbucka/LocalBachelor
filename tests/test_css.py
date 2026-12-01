@@ -229,3 +229,33 @@ def test_balanced_workspace_columns_and_modal_viewer_css():
     assert "max-height: 82vh;" in css
     assert ".lb-sidebar-chats" in css
     assert ".lb-project-input.is-invalid" in css
+
+
+def test_long_card_layout_and_scroll_button_css():
+    css = _css()
+    msg_match = re.search(r"\.lb-chat-msg,\s*\.lb-msg\s*\{([^}]*)\}", css)
+    assert msg_match is not None
+    msg_rules = msg_match.group(1)
+    assert "flex-shrink: 0;" in msg_rules
+    assert "height: auto;" in msg_rules
+    assert "max-height: none;" in msg_rules
+    assert "overflow: visible;" in msg_rules
+
+    body_match = re.search(r"\.lb-chat-body,\s*\.lb-msg-body\s*\{([^}]*)\}", css)
+    assert body_match is not None
+    body_rules = body_match.group(1)
+    assert "flex-shrink: 0;" in body_rules
+    assert "height: auto;" in body_rules
+    assert "max-height: none;" in body_rules
+    assert "overflow: visible;" in body_rules
+    assert "overflow-wrap: anywhere;" in body_rules
+
+    assert ".lb-chat-body pre" in css
+    assert ".lb-chat-body table" in css
+    assert ".lb-scroll-bottom-btn" in css
+    assert ".lb-mode-btn.is-active" in css
+    # No persistent transform left on message cards after entrance animation.
+    enter_kf = re.search(r"@keyframes lb-msg-enter\s*\{(.*?)\n\}", css, flags=re.DOTALL)
+    assert enter_kf is not None
+    assert "transform: none;" in enter_kf.group(1)
+    assert "will-change" not in msg_rules

@@ -270,6 +270,7 @@
   "chat.stop": "Стоп",
   "chat.stopping": "Зупинення…",
   "chat.stopped": "Генерацію зупинено",
+  "chat.scroll_to_bottom": "Прокрутити вниз",
   "chat.generating_indicator": "Генерація у фоні",
   "chat.sending": "Генерація відповіді…",
   "chat.wait_for_response": "Зачекайте завершення відповіді",

@@ -2431,6 +2431,7 @@ a.lb-toggle-btn:hover {
 /* -- chat workspace (roadmap 5.4 — Ink / Чорнило tokens only) -------------- */
 
 .lb-chat-section {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -2440,13 +2441,53 @@ a.lb-toggle-btn:hover {
   padding: 0;
 }
 
+.lb-chat-viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .lb-chat-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
   padding: 1.25rem 1.5rem 1.5rem;
-  scroll-behavior: smooth;
+}
+
+.lb-scroll-bottom-btn {
+  position: absolute;
+  left: 50%;
+  bottom: 0.85rem;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.95rem;
+  line-height: 1;
+  box-shadow: var(--shadow-soft);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.lb-scroll-bottom-btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--nav-active-ink);
+}
+
+.lb-scroll-bottom-btn[hidden] {
+  display: none;
 }
 
 .lb-chat-scroll-inner {
@@ -2488,6 +2529,7 @@ a.lb-toggle-btn:hover {
 .lb-chat-thread {
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
   gap: 0.95rem;
 }
 
@@ -2502,21 +2544,27 @@ a.lb-toggle-btn:hover {
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: none;
   }
 }
 
 .lb-msg-enter {
-  animation: lb-msg-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: lb-msg-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
-.lb-chat-msg {
+.lb-chat-msg,
+.lb-msg {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   padding: 0.9rem 1.05rem;
   display: flex;
   flex-direction: column;
   gap: 0.55rem;
+  flex-shrink: 0;
+  height: auto;
+  max-height: none;
+  overflow: visible;
+  min-width: 0;
   transition: border-color 140ms ease, background-color 180ms ease;
 }
 
@@ -2598,11 +2646,18 @@ a.lb-toggle-btn:hover {
   gap: 0.35rem;
 }
 
-.lb-chat-body {
+.lb-chat-body,
+.lb-msg-body {
   font-size: 0.91rem;
   line-height: 1.6;
   color: var(--ink);
+  flex-shrink: 0;
+  height: auto;
+  max-height: none;
+  overflow: visible;
+  overflow-wrap: anywhere;
   word-break: break-word;
+  min-width: 0;
 }
 
 .lb-chat-msg-user .lb-chat-body {
@@ -2669,12 +2724,36 @@ a.lb-toggle-btn:hover {
   background: var(--surface-2);
   border: 1px solid var(--line);
   overflow-x: auto;
+  max-width: 100%;
 }
 
 .lb-chat-body pre code {
   border: none;
   background: transparent;
   padding: 0;
+}
+
+.lb-chat-body table {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin: 0.5rem 0;
+  font-size: 0.85rem;
+}
+
+.lb-chat-body th,
+.lb-chat-body td {
+  padding: 0.35rem 0.6rem;
+  border: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.lb-chat-body th {
+  background: var(--surface-2);
+  font-weight: 600;
 }
 
 /* -- citation pills & used-source chips ------------------------------------ */
@@ -2806,6 +2885,7 @@ a.lb-toggle-btn:hover {
   gap: 0.25rem;
 }
 
+.lb-mode-btn.is-active,
 .lb-mode-btn[aria-pressed="true"] {
   background: var(--accent-soft);
   border-color: var(--accent);
@@ -3224,6 +3304,10 @@ a.lb-toggle-btn:hover {
   overflow: hidden;
 }
 
+.lb-reasoning-block[data-open="true"] .lb-reasoning-inner {
+  overflow: visible;
+}
+
 .lb-reasoning-content {
   margin-top: 0.45rem;
   padding: 0.55rem 0.8rem;
@@ -3234,6 +3318,7 @@ a.lb-toggle-btn:hover {
   font-size: 0.83rem;
   line-height: 1.55;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   word-break: break-word;
 }
 

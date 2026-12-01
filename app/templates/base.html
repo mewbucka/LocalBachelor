@@ -37,7 +37,7 @@
   <link rel="icon" type="image/svg+xml" href="/static/favicon-light.svg" media="(prefers-color-scheme: light)" data-favicon-media="light">
   <link rel="icon" type="image/svg+xml" href="/static/favicon-dark.svg" media="(prefers-color-scheme: dark)" data-favicon-media="dark">
   <link rel="icon" id="lb-favicon" type="image/svg+xml" href="/static/favicon-{{ 'dark' if request.state.theme == 'dark' else 'light' }}.svg">
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="{{ static_url('style.css') }}">
 </head>
 <body>
   {% set locale = jinja_locale() %}
