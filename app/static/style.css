@@ -1487,3 +1487,423 @@ a.lb-toggle-btn:hover {
   background: var(--control);
   color: var(--ink);
 }
+
+/* -- chat workspace (roadmap 5.4 — Ink / Чорнило tokens only) -------------- */
+
+.lb-chat-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  margin-bottom: 1.5rem;
+  padding: 1.1rem 1.2rem;
+}
+
+.lb-chat-topbar {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 0.75rem;
+}
+
+.lb-chat-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+
+.lb-chat-title-row h2 {
+  margin: 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.lb-conv-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  flex: 1;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.lb-conv-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.lb-conv-pill {
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: inherit;
+  font-size: 0.78rem;
+  line-height: 1.25;
+  padding: 0.28rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.lb-conv-pill:hover {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.lb-conv-pill[aria-pressed="true"] {
+  background: var(--nav-active);
+  border-color: var(--accent);
+  color: var(--nav-active-ink);
+  font-weight: 600;
+}
+
+.lb-chat-empty {
+  text-align: center;
+  padding: 1.75rem 1.25rem;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+  background: var(--page);
+  color: var(--muted);
+}
+
+.lb-chat-empty[hidden] {
+  display: none;
+}
+
+.lb-chat-empty h3 {
+  margin: 0 0 0.3rem;
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-weight: 400;
+  color: var(--ink);
+}
+
+.lb-chat-empty p {
+  margin: 0;
+  font-size: 0.86rem;
+}
+
+.lb-chat-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  max-height: 30rem;
+  overflow-y: auto;
+  padding-right: 0.2rem;
+}
+
+.lb-chat-thread:empty {
+  display: none;
+}
+
+.lb-chat-msg {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0.85rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.lb-chat-msg-user {
+  background: var(--chat-bubble);
+  align-self: flex-end;
+  width: min(100%, 40rem);
+}
+
+.lb-chat-msg-assistant {
+  background: var(--surface);
+  align-self: stretch;
+}
+
+.lb-chat-msg-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  font-size: 0.76rem;
+}
+
+.lb-chat-role {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.lb-mode-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 0.12rem 0.48rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+.lb-mode-sources_only {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--nav-active-ink);
+}
+
+.lb-mode-assisted {
+  border-color: var(--success);
+  background: var(--success-bg);
+  color: var(--success);
+}
+
+.lb-mode-web {
+  border-color: var(--warning);
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+
+.lb-cite-warning-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 0.12rem 0.48rem;
+  border: 1px solid var(--danger);
+  border-radius: 999px;
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.lb-cite-warning-badge[hidden] {
+  display: none;
+}
+
+.lb-chat-msg-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.lb-chat-body {
+  font-size: 0.91rem;
+  line-height: 1.6;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.lb-chat-msg-user .lb-chat-body {
+  white-space: pre-wrap;
+}
+
+.lb-chat-body p {
+  margin: 0 0 0.55rem;
+}
+
+.lb-chat-body p:last-child {
+  margin-bottom: 0;
+}
+
+.lb-chat-body h3,
+.lb-chat-body h4,
+.lb-chat-body h5,
+.lb-chat-body h6 {
+  font-family: var(--font-display);
+  font-weight: 600;
+  margin: 0.65rem 0 0.3rem;
+  color: var(--ink);
+}
+
+.lb-chat-body ul,
+.lb-chat-body ol {
+  margin: 0.35rem 0 0.55rem 1.25rem;
+  padding: 0;
+}
+
+.lb-chat-body ul {
+  list-style: disc;
+}
+
+.lb-chat-body ol {
+  list-style: decimal;
+}
+
+.lb-chat-body li {
+  margin-bottom: 0.2rem;
+}
+
+.lb-chat-body blockquote {
+  margin: 0.45rem 0;
+  padding: 0.3rem 0.75rem;
+  border-left: 3px solid var(--accent);
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+.lb-chat-body code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.84em;
+  padding: 0.08rem 0.32rem;
+  border-radius: 4px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+
+.lb-chat-body pre {
+  margin: 0.5rem 0;
+  padding: 0.65rem 0.8rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  overflow-x: auto;
+}
+
+.lb-chat-body pre code {
+  border: none;
+  background: transparent;
+  padding: 0;
+}
+
+/* -- citation pills & used-source chips ------------------------------------ */
+
+.lb-cite-pill {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: baseline;
+  font-family: var(--font-ui);
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.15;
+  padding: 0.1rem 0.4rem;
+  margin: 0 0.1rem;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+}
+
+.lb-cite-provisional {
+  background: var(--surface-2);
+  color: var(--muted);
+  border-style: dashed;
+}
+
+.lb-cite-valid {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--nav-active-ink);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.lb-cite-valid:hover {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.lb-cite-invalid {
+  background: var(--danger-bg);
+  border-color: var(--danger);
+  color: var(--danger);
+  text-decoration: line-through;
+}
+
+.lb-used-sources {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  padding-top: 0.45rem;
+  border-top: 1px solid var(--line);
+}
+
+.lb-used-sources[hidden] {
+  display: none;
+}
+
+.lb-used-sources-label {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.lb-source-chip {
+  font: inherit;
+  font-size: 0.74rem;
+  padding: 0.16rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink);
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.lb-source-chip:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--nav-active-ink);
+}
+
+/* -- chat composer --------------------------------------------------------- */
+
+.lb-chat-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--line);
+}
+
+.lb-chat-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.55rem 0.85rem;
+}
+
+.lb-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.lb-mode-btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--nav-active-ink);
+  font-weight: 600;
+}
+
+.lb-chat-input-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.55rem;
+}
+
+.lb-chat-textarea {
+  flex: 1;
+  min-width: 0;
+  resize: vertical;
+  min-height: 2.8rem;
+  max-height: 12rem;
+  font: inherit;
+  font-size: 0.9rem;
+  line-height: 1.45;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--control);
+  color: var(--ink);
+}
+
+.lb-chat-send-btn {
+  padding: 0.55rem 1rem;
+  font-size: 0.85rem;
+}

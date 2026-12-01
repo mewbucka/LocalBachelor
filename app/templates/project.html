@@ -43,6 +43,74 @@
   </div>
   <p class="lb-project-error" id="lb-project-action-error" role="alert" hidden></p>
 
+  <section class="lb-chat-section form-card"
+           id="lb-chat-workspace"
+           data-project-id="{{ project.id }}"
+           data-conversation-id="{{ active_conversation_id or '' }}">
+    <div class="lb-chat-topbar">
+      <div class="lb-chat-title-row">
+        <h2>{{ _("chat.heading") }}</h2>
+        <div class="lb-conv-bar" aria-label="{{ _('chat.conversations') }}">
+          <button type="button" class="lb-btn lb-btn-compact lb-btn-primary" id="lb-conv-new">
+            {{ _("chat.new_conversation") }}
+          </button>
+          <div class="lb-conv-list" id="lb-conv-list">
+            {% for conv in conversations %}
+            <button type="button"
+                    class="lb-conv-pill"
+                    data-conversation-id="{{ conv.id }}"
+                    aria-pressed="{{ 'true' if active_conversation_id == conv.id else 'false' }}"
+                    title="{{ conv.title }}">{{ conv.title }}</button>
+            {% endfor %}
+          </div>
+          <button type="button"
+                  class="lb-btn lb-btn-danger lb-btn-compact"
+                  id="lb-conv-delete"
+                  {% if not active_conversation_id %}hidden{% endif %}>
+            {{ _("chat.delete_conversation") }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="lb-chat-empty" id="lb-chat-empty"{% if initial_messages %} hidden{% endif %}>
+      <h3>{{ _("chat.empty_title") }}</h3>
+      <p>{{ _("chat.empty_hint") }}</p>
+    </div>
+
+    <div class="lb-chat-thread" id="lb-chat-thread" aria-live="polite"></div>
+
+    <form class="lb-chat-composer" id="lb-chat-form">
+      <div class="lb-chat-controls">
+        <div class="lb-mode-switch" role="group" aria-label="{{ _('chat.mode.label') }}">
+          <button type="button"
+                  class="lb-toggle-btn lb-mode-btn"
+                  data-mode="sources_only"
+                  aria-pressed="true">{{ _("chat.mode.sources_only") }}</button>
+          <button type="button"
+                  class="lb-toggle-btn lb-mode-btn"
+                  data-mode="assisted"
+                  aria-pressed="false">{{ _("chat.mode.assisted") }}</button>
+        </div>
+        <span class="lb-settings-status" id="lb-chat-status" role="status" aria-live="polite"></span>
+      </div>
+      <div class="lb-chat-input-row">
+        <textarea class="lb-chat-textarea"
+                  id="lb-chat-input"
+                  rows="2"
+                  placeholder="{{ _('chat.placeholder') }}"
+                  aria-label="{{ _('chat.heading') }}"
+                  required></textarea>
+        <button type="submit" class="lb-btn lb-btn-primary lb-chat-send-btn" id="lb-chat-send">
+          {{ _("chat.send") }}
+        </button>
+      </div>
+    </form>
+  </section>
+
+  <script type="application/json" id="lb-chat-initial-messages">{{ initial_messages|tojson }}</script>
+  <script src="/static/chat.js" defer></script>
+
   <section class="lb-project-sources-section">
     <h2>{{ _("projects.sources_heading") }}</h2>
 
@@ -348,51 +416,73 @@
       viewerExcerpt.appendChild(before);
       viewerExcerpt.appendChild(mark);
       viewerExcerpt.appendChild(after);
+      if (typeof mark.scrollIntoView === "function") {
+        mark.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
     }
 
     function loadChunkDetail(sourceId, chunkId) {
       fetch("/api/sources/" + encodeURIComponent(sourceId) + "/chunks/" + encodeURIComponent(chunkId))
         .then(function (res) { return res.ok ? res.json() : null; })
         .then(function (detail) {
-          if (detail) renderHighlightedChunk(detail);
+          if (detail) {
+            if (viewerTitle && detail.source_title) {
+              viewerTitle.textContent = detail.source_title;
+            }
+            renderHighlightedChunk(detail);
+          }
         });
     }
 
+    function openSourceViewer(sid, title, focusChunkId) {
+      if (viewerTitle && title) viewerTitle.textContent = title;
+      if (viewerExcerpt) viewerExcerpt.textContent = "";
+      if (viewerChunks) viewerChunks.textContent = window._("sources.loading_chunks");
+      fetch("/api/sources/" + encodeURIComponent(sid) + "/chunks")
+        .then(function (res) { return res.ok ? res.json() : []; })
+        .then(function (chunks) {
+          if (!viewerChunks) return;
+          viewerChunks.textContent = "";
+          if (!chunks.length) {
+            viewerChunks.textContent = window._("sources.no_chunks");
+            if (focusChunkId) loadChunkDetail(sid, focusChunkId);
+            return;
+          }
+          var targetId = focusChunkId ? Number(focusChunkId) : chunks[0].id;
+          var matched = false;
+          chunks.forEach(function (c, idx) {
+            var item = document.createElement("button");
+            item.type = "button";
+            var isAct = c.id === targetId;
+            if (isAct) matched = true;
+            item.className = "lb-viewer-chunk-btn" + (isAct ? " is-active" : "");
+            var label = "#" + (idx + 1);
+            if (c.page) label += " p." + c.page;
+            if (c.heading_path) label += " [" + c.heading_path + "]";
+            item.textContent = label + " — " + (c.preview || "");
+            item.addEventListener("click", function () {
+              viewerChunks.querySelectorAll(".lb-viewer-chunk-btn").forEach(function (el) {
+                el.classList.remove("is-active");
+              });
+              item.classList.add("is-active");
+              loadChunkDetail(sid, c.id);
+            });
+            viewerChunks.appendChild(item);
+          });
+          if (!matched && viewerChunks.firstChild && !focusChunkId) {
+            viewerChunks.firstChild.classList.add("is-active");
+          }
+          loadChunkDetail(sid, focusChunkId || chunks[0].id);
+        });
+    }
+
+    window.lbOpenChunkViewer = function (sourceId, chunkId, sourceTitle) {
+      openSourceViewer(sourceId, sourceTitle || "", chunkId);
+    };
+
     root.querySelectorAll(".lb-source-view-btn").forEach(function (btn) {
       btn.addEventListener("click", function () {
-        var sid = btn.dataset.sourceId;
-        var title = btn.dataset.sourceTitle || "";
-        if (viewerTitle) viewerTitle.textContent = title;
-        if (viewerExcerpt) viewerExcerpt.textContent = "";
-        if (viewerChunks) viewerChunks.textContent = window._("sources.loading_chunks");
-        fetch("/api/sources/" + encodeURIComponent(sid) + "/chunks")
-          .then(function (res) { return res.ok ? res.json() : []; })
-          .then(function (chunks) {
-            if (!viewerChunks) return;
-            viewerChunks.textContent = "";
-            if (!chunks.length) {
-              viewerChunks.textContent = window._("sources.no_chunks");
-              return;
-            }
-            chunks.forEach(function (c, idx) {
-              var item = document.createElement("button");
-              item.type = "button";
-              item.className = "lb-viewer-chunk-btn" + (idx === 0 ? " is-active" : "");
-              var label = "#" + (idx + 1);
-              if (c.page) label += " p." + c.page;
-              if (c.heading_path) label += " [" + c.heading_path + "]";
-              item.textContent = label + " — " + (c.preview || "");
-              item.addEventListener("click", function () {
-                viewerChunks.querySelectorAll(".lb-viewer-chunk-btn").forEach(function (el) {
-                  el.classList.remove("is-active");
-                });
-                item.classList.add("is-active");
-                loadChunkDetail(sid, c.id);
-              });
-              viewerChunks.appendChild(item);
-            });
-            loadChunkDetail(sid, chunks[0].id);
-          });
+        openSourceViewer(btn.dataset.sourceId, btn.dataset.sourceTitle || "", null);
       });
     });
   })();

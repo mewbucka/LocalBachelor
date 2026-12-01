@@ -199,7 +199,7 @@ Tasks marked (post-MVP) may land after.
 - [x] 5.3 Citation validator, stream-then-validate: provisional markers
       during SSE; post-completion validation; final SSE `citations` event
       with per-marker status; DB stores validated state; UI flags invalid.
-- [ ] 5.4 Chat UI: streaming markdown; clickable [n] → viewer span
+- [x] 5.4 Chat UI: streaming markdown; clickable [n] → viewer span
       highlight; used-source chips; per-message mode badge; mode toggle;
       invalid-citation styling.
 - [ ] 5.5 Notes: save answers with citations; Notes tab; notes-as-context

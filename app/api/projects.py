@@ -10,11 +10,14 @@ from pydantic import BaseModel
 from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy.orm import Session
 
+from app.api.chat import serialize_conversation, serialize_message
 from app.api.sources import serialize_project_sources
 from app.core.auth import get_current_user
 from app.db.session import get_db
 from app.i18n import request_locale, translate
 from app.models import Project, User
+from app.repositories.conversations import ConversationRepository
+from app.repositories.messages import MessageRepository
 from app.repositories.projects import ProjectRepository
 from app.repositories.sources import SourceRepository
 from app.repositories.users import UserRepository
@@ -152,6 +155,7 @@ def delete_project(
 def project_page(
     project_id: int,
     request: Request,
+    conversation: int | None = None,
     db: Session = Depends(get_db),
     user: User | None = Depends(get_current_user),
 ) -> Response:
@@ -168,6 +172,28 @@ def project_page(
 
     raw_sources = SourceRepository(db, user.id).list_by_project(project.id)
     sources = serialize_project_sources(request, db, user, raw_sources)
+
+    conv_repo = ConversationRepository(db, user.id)
+    raw_convs = conv_repo.list_by_project(project.id)
+    conversations = [serialize_conversation(c) for c in raw_convs]
+    active_conv = None
+    if conversation is not None:
+        for c in raw_convs:
+            if c.id == conversation:
+                active_conv = c
+                break
+    elif raw_convs:
+        active_conv = raw_convs[0]
+
+    initial_messages = (
+        [
+            serialize_message(m)
+            for m in MessageRepository(db, user.id).list_by_conversation(active_conv.id)
+        ]
+        if active_conv is not None
+        else []
+    )
+
     templates: Jinja2Templates = request.app.state.templates
     return templates.TemplateResponse(
         request=request,
@@ -175,6 +201,9 @@ def project_page(
         context={
             "project": project,
             "sources": sources,
+            "conversations": conversations,
+            "active_conversation_id": active_conv.id if active_conv is not None else None,
+            "initial_messages": initial_messages,
             "sidebar_projects": repo.list(),
             "active_project_id": project.id,
             "is_admin": user.role == "admin",
