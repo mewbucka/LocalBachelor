@@ -290,6 +290,8 @@
     var showTelemetryFooter = root.dataset.showTelemetry !== "false";
     var isStreaming = false;
     var isCompacting = false;
+    var activeStreamAbort = null;
+    var streamGenerationToken = 0;
 
     var scrollEl = document.getElementById("lb-chat-scroll") || document.getElementById("lb-chat-thread");
     var threadEl = document.getElementById("lb-chat-thread");
@@ -297,6 +299,7 @@
     var formEl = document.getElementById("lb-chat-form");
     var inputEl = document.getElementById("lb-chat-input");
     var sendBtn = document.getElementById("lb-chat-send");
+    var stopBtn = document.getElementById("lb-chat-stop");
     var statusEl = document.getElementById("lb-chat-status");
     var sidebarChatListEl = document.getElementById("lb-sidebar-chat-list");
     var sidebarNewChatBtn = document.getElementById("lb-sidebar-new-chat");
@@ -589,10 +592,45 @@
 
     function setStreamingState(active) {
       isStreaming = Boolean(active);
+      if (sendBtn) {
+        sendBtn.hidden = isStreaming;
+        sendBtn.disabled = isStreaming;
+      }
+      if (stopBtn) {
+        stopBtn.hidden = !isStreaming;
+        stopBtn.disabled = !isStreaming;
+      }
+      if (inputEl) {
+        inputEl.disabled = isStreaming;
+      }
       if (typeof window.lbSetStreaming === "function") {
         window.lbSetStreaming(isStreaming);
       }
       updateCompactButtonState();
+    }
+
+    function setConversationGenerating(convId, generating) {
+      if (!sidebarChatListEl || !convId) return;
+      var item = sidebarChatListEl.querySelector(
+        '.lb-sidebar-chat-item[data-conversation-id="' + String(convId) + '"]'
+      );
+      if (item) {
+        item.classList.toggle("is-generating", Boolean(generating));
+      }
+    }
+
+    function detachActiveStream() {
+      streamGenerationToken += 1;
+      if (activeStreamAbort) {
+        try {
+          activeStreamAbort.abort();
+        } catch (_e) {}
+        activeStreamAbort = null;
+      }
+      if (isStreaming) {
+        setStreamingState(false);
+        setStatus("", "");
+      }
     }
 
     function formatTelemetryText(telemetry) {
@@ -666,7 +704,14 @@
         chip.dataset.sourceId = String(src.source_id);
         if (src.chunk_id) chip.dataset.chunkId = String(src.chunk_id);
         chip.dataset.sourceTitle = src.source_title || "";
-        chip.textContent = (src.marker ? "[" + src.marker + "] " : "") + (src.source_title || "");
+        var markersList =
+          Array.isArray(src.markers) && src.markers.length
+            ? src.markers
+            : src.marker
+            ? [src.marker]
+            : [];
+        var prefix = markersList.length ? "[" + markersList.join(", ") + "] " : "";
+        chip.textContent = prefix + (src.source_title || "");
         footerEl.appendChild(chip);
       });
       bindCitationClicks(footerEl);
@@ -979,20 +1024,21 @@
       });
     }
 
-    function selectConversation(convId) {
-      if (isStreaming) return;
-      activeConversationId = convId;
-      activeCompactedUpToId = null;
-      root.dataset.conversationId = convId ? String(convId) : "";
-      root.dataset.compactedUpTo = "";
-      setActiveSidebarConversation(convId);
-      syncConversationUrl(convId);
-      if (!convId) {
-        renderThread([]);
-        refreshContextUsage();
-        return;
+    function fetchActiveRuns() {
+      if (typeof window.lbRefreshActiveRuns === "function") {
+        return window.lbRefreshActiveRuns();
       }
-      Promise.all([
+      return fetch("/api/runs/active")
+        .then(function (res) {
+          return res.ok ? res.json() : { conversation_ids: [], project_ids: [] };
+        })
+        .catch(function () {
+          return { conversation_ids: [], project_ids: [] };
+        });
+    }
+
+    function loadConversationMessages(convId) {
+      return Promise.all([
         fetch("/api/conversations/" + encodeURIComponent(convId) + "/messages").then(function (res) {
           return res.ok ? res.json() : [];
         }),
@@ -1007,17 +1053,48 @@
           return res.ok ? res.json() : null;
         })
       ]).then(function (results) {
+        if (activeConversationId !== convId) return null;
         var msgs = results[0] || [];
         var ctxData = results[1];
         if (ctxData) {
           renderContextUsage(ctxData);
         }
         renderThread(msgs);
+        return msgs;
+      });
+    }
+
+    function selectConversation(convId) {
+      if (isStreaming) {
+        // Detach only the client SSE reader; background generation keeps running on server.
+        detachActiveStream();
+      }
+      activeConversationId = convId;
+      activeCompactedUpToId = null;
+      root.dataset.conversationId = convId ? String(convId) : "";
+      root.dataset.compactedUpTo = "";
+      setActiveSidebarConversation(convId);
+      syncConversationUrl(convId);
+      if (!convId) {
+        renderThread([]);
+        refreshContextUsage();
+        fetchActiveRuns();
+        return;
+      }
+      Promise.all([loadConversationMessages(convId), fetchActiveRuns()]).then(function (results) {
+        if (activeConversationId !== convId) return;
+        var activeData = results[1] || {};
+        var activeConvs = Array.isArray(activeData.conversation_ids)
+          ? activeData.conversation_ids
+          : [];
+        if (activeConvs.indexOf(convId) !== -1) {
+          attachToConversationStream(convId);
+        }
       });
     }
 
     function deleteConversation(convId, title) {
-      if (isStreaming || !convId) return;
+      if (!convId) return;
       var deletingId = Number(convId);
       var confirmPromise =
         typeof window.lbConfirm === "function"
@@ -1030,6 +1107,9 @@
           : Promise.resolve(window.confirm(window._("chat.delete_confirm")));
       confirmPromise.then(function (confirmed) {
         if (!confirmed) return;
+        if (activeConversationId === deletingId && isStreaming) {
+          detachActiveStream();
+        }
         fetch("/api/conversations/" + encodeURIComponent(deletingId), {
           method: "DELETE",
           headers: { "X-CSRF-Token": window._csrfToken() }
@@ -1051,6 +1131,7 @@
           } else if (activeConversationId === deletingId) {
             selectConversation(null);
           }
+          fetchActiveRuns();
         });
       });
     }
@@ -1101,6 +1182,12 @@
       btn.setAttribute("aria-current", "true");
       btn.title = title;
 
+      var dot = document.createElement("span");
+      dot.className = "lb-activity-dot lb-chat-activity-dot";
+      dot.setAttribute("aria-hidden", "true");
+      dot.title = window._("chat.generating_indicator");
+      btn.appendChild(dot);
+
       var span = document.createElement("span");
       span.className = "lb-nav-label-truncate";
       span.textContent = title;
@@ -1129,39 +1216,18 @@
 
     if (sidebarNewChatBtn) {
       sidebarNewChatBtn.addEventListener("click", function () {
-        if (isStreaming) return;
         selectConversation(null);
         if (inputEl) inputEl.focus();
       });
     }
 
-    async function sendChatMessage(text) {
-      if (isStreaming || !text.trim()) return;
-      setStreamingState(true);
-      if (sendBtn) sendBtn.disabled = true;
-      if (inputEl) inputEl.disabled = true;
-      setStatus("", "");
-
-      if (emptyEl) emptyEl.hidden = true;
-      var userMsg = { role: "user", content: text, mode: activeMode };
-      threadEl.appendChild(createMessageElement(userMsg, { provisional: false, animate: true }).el);
-
-      var assistantState = {
-        id: null,
-        role: "assistant",
-        content: "",
-        reasoning: "",
-        mode: activeMode,
-        citations: [],
-        sources: []
-      };
-      var assistantNodes = createMessageElement(assistantState, { provisional: true, animate: true });
-      threadEl.appendChild(assistantNodes.el);
-      scrollToBottom({ force: true, smooth: true });
-
+    async function consumeSseStream(res, assistantState, assistantNodes, streamToken, opts) {
+      var isReconnect = Boolean(opts && opts.reconnect);
+      var targetConvId = opts && opts.conversationId ? Number(opts.conversationId) : activeConversationId;
       var startedAt = Date.now();
       var reasoningFinished = false;
       var timerHandle = window.setInterval(function () {
+        if (streamToken !== streamGenerationToken) return;
         var elapsed = Date.now() - startedAt;
         var label = formatSeconds(elapsed);
         if (assistantNodes.thinkingNodes && !assistantNodes.thinkingNodes.el.hidden) {
@@ -1199,34 +1265,15 @@
       }
 
       try {
-        var reasoningEffort =
-          reasoningControlEl && !reasoningControlEl.hidden && reasoningSelectEl
-            ? reasoningSelectEl.value || "auto"
-            : "auto";
-        var payload = {
-          project_id: projectId,
-          conversation_id: activeConversationId,
-          message: text,
-          mode: activeMode,
-          include_notes: Boolean(notesToggleEl && notesToggleEl.checked),
-          reasoning_effort: reasoningEffort
-        };
-        var res = await fetch("/api/chat", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-CSRF-Token": window._csrfToken()
-          },
-          body: JSON.stringify(payload)
-        });
-
-        if (!res.ok || !res.body) {
-          var errData = await res.json().catch(function () {
-            return {};
-          });
-          assistantNodes.el.remove();
-          setStatus(errData.detail || window._("chat.error.provider_failed"), "error");
-          return;
+        var headerConvId = res.headers ? res.headers.get("X-Conversation-Id") : null;
+        if (headerConvId && !Number.isNaN(Number(headerConvId))) {
+          targetConvId = Number(headerConvId);
+          if (streamToken === streamGenerationToken) {
+            activeConversationId = targetConvId;
+            root.dataset.conversationId = String(targetConvId);
+            syncConversationUrl(targetConvId);
+            setConversationGenerating(targetConvId, true);
+          }
         }
 
         var reader = res.body.getReader();
@@ -1235,6 +1282,7 @@
 
         while (true) {
           var chunk = await reader.read();
+          if (streamToken !== streamGenerationToken) break;
           if (chunk.done) break;
           pending += decoder.decode(chunk.value, { stream: true });
 
@@ -1242,6 +1290,7 @@
           pending = frames.pop() || "";
 
           for (var i = 0; i < frames.length; i++) {
+            if (streamToken !== streamGenerationToken) break;
             var frame = frames[i];
             if (!frame.trim()) continue;
             var evName = "message";
@@ -1329,14 +1378,28 @@
               scrollToBottom({ force: false, smooth: true });
             } else if (evName === "done") {
               stopThinkingPhase(true);
+              if (evData.idle && isReconnect) {
+                assistantNodes.el.remove();
+                if (targetConvId) {
+                  setConversationGenerating(targetConvId, false);
+                  loadConversationMessages(targetConvId);
+                }
+                setStatus("", "");
+                setStreamingState(false);
+                return;
+              }
+              if (evData.empty) {
+                assistantNodes.el.remove();
+              }
               if (evData.conversation_id) {
                 activeConversationId = Number(evData.conversation_id);
+                targetConvId = activeConversationId;
                 root.dataset.conversationId = String(activeConversationId);
-                upsertSidebarConversation(
-                  activeConversationId,
-                  evData.conversation_title || window._("chat.untitled")
-                );
+                if (evData.conversation_title) {
+                  upsertSidebarConversation(activeConversationId, evData.conversation_title);
+                }
                 syncConversationUrl(activeConversationId);
+                setConversationGenerating(activeConversationId, false);
               }
               if (evData.telemetry && assistantNodes.telemetryEl) {
                 renderTelemetryFooter(assistantNodes.telemetryEl, evData.telemetry);
@@ -1344,32 +1407,190 @@
               if (evData.context_usage) {
                 renderContextUsage(evData.context_usage);
               }
-              setStatus("", "");
+              setStatus(evData.stopped ? window._("chat.stopped") : "", "");
               setStreamingState(false);
             } else if (evName === "error") {
               stopThinkingPhase(true);
               assistantNodes.el.remove();
+              if (targetConvId) {
+                setConversationGenerating(targetConvId, false);
+              }
               setStatus(evData.detail || window._("chat.error.provider_failed"), "error");
               setStreamingState(false);
             }
           }
         }
-      } catch (_err) {
-        stopThinkingPhase(true);
-        assistantNodes.el.remove();
-        setStatus(window._("chat.error.provider_failed"), "error");
+      } catch (err) {
+        if (err && err.name === "AbortError") {
+          return;
+        }
+        if (streamToken === streamGenerationToken) {
+          stopThinkingPhase(true);
+          assistantNodes.el.remove();
+          setStatus(window._("chat.error.provider_failed"), "error");
+        }
       } finally {
         if (timerHandle) {
           window.clearInterval(timerHandle);
           timerHandle = null;
         }
-        setStreamingState(false);
-        if (sendBtn) sendBtn.disabled = false;
-        if (inputEl) {
-          inputEl.disabled = false;
-          inputEl.focus();
+        if (streamToken === streamGenerationToken) {
+          activeStreamAbort = null;
+          setStreamingState(false);
+          if (inputEl) {
+            inputEl.focus();
+          }
+          fetchActiveRuns();
         }
       }
+    }
+
+    async function attachToConversationStream(convId) {
+      if (!convId || isStreaming) return;
+      var myToken = ++streamGenerationToken;
+      activeStreamAbort = typeof AbortController === "function" ? new AbortController() : null;
+      setStreamingState(true);
+      setConversationGenerating(convId, true);
+      setStatus("", "");
+      if (emptyEl) emptyEl.hidden = true;
+
+      var assistantState = {
+        id: null,
+        role: "assistant",
+        content: "",
+        reasoning: "",
+        mode: activeMode,
+        citations: [],
+        sources: []
+      };
+      var assistantNodes = createMessageElement(assistantState, { provisional: true, animate: false });
+      threadEl.appendChild(assistantNodes.el);
+      scrollToBottom({ force: true, smooth: false });
+
+      try {
+        var fetchOpts = { method: "GET" };
+        if (activeStreamAbort) fetchOpts.signal = activeStreamAbort.signal;
+        var res = await fetch(
+          "/api/conversations/" + encodeURIComponent(convId) + "/stream",
+          fetchOpts
+        );
+        if (myToken !== streamGenerationToken) return;
+        if (!res.ok || !res.body) {
+          assistantNodes.el.remove();
+          setStreamingState(false);
+          setConversationGenerating(convId, false);
+          return;
+        }
+        await consumeSseStream(res, assistantState, assistantNodes, myToken, {
+          reconnect: true,
+          conversationId: convId
+        });
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+        if (myToken === streamGenerationToken) {
+          assistantNodes.el.remove();
+          setStreamingState(false);
+          setConversationGenerating(convId, false);
+        }
+      }
+    }
+
+    async function sendChatMessage(text) {
+      if (isStreaming || !text.trim()) return;
+      var myToken = ++streamGenerationToken;
+      activeStreamAbort = typeof AbortController === "function" ? new AbortController() : null;
+      setStreamingState(true);
+      setStatus("", "");
+
+      if (emptyEl) emptyEl.hidden = true;
+      var userMsg = { role: "user", content: text, mode: activeMode };
+      var userNodes = createMessageElement(userMsg, { provisional: false, animate: true });
+      threadEl.appendChild(userNodes.el);
+
+      var assistantState = {
+        id: null,
+        role: "assistant",
+        content: "",
+        reasoning: "",
+        mode: activeMode,
+        citations: [],
+        sources: []
+      };
+      var assistantNodes = createMessageElement(assistantState, { provisional: true, animate: true });
+      threadEl.appendChild(assistantNodes.el);
+      scrollToBottom({ force: true, smooth: true });
+
+      try {
+        var reasoningEffort =
+          reasoningControlEl && !reasoningControlEl.hidden && reasoningSelectEl
+            ? reasoningSelectEl.value || "auto"
+            : "auto";
+        var payload = {
+          project_id: projectId,
+          conversation_id: activeConversationId,
+          message: text,
+          mode: activeMode,
+          include_notes: Boolean(notesToggleEl && notesToggleEl.checked),
+          reasoning_effort: reasoningEffort
+        };
+        var fetchOpts = {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": window._csrfToken()
+          },
+          body: JSON.stringify(payload)
+        };
+        if (activeStreamAbort) fetchOpts.signal = activeStreamAbort.signal;
+        var res = await fetch("/api/chat", fetchOpts);
+        if (myToken !== streamGenerationToken) return;
+
+        if (!res.ok || !res.body) {
+          var errData = await res.json().catch(function () {
+            return {};
+          });
+          assistantNodes.el.remove();
+          if (res.status === 409) {
+            userNodes.el.remove();
+          }
+          setStatus(errData.detail || window._("chat.error.provider_failed"), "error");
+          setStreamingState(false);
+          return;
+        }
+
+        if (activeConversationId) {
+          setConversationGenerating(activeConversationId, true);
+        }
+        await consumeSseStream(res, assistantState, assistantNodes, myToken, {
+          reconnect: false,
+          conversationId: activeConversationId
+        });
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+        if (myToken === streamGenerationToken) {
+          assistantNodes.el.remove();
+          setStatus(window._("chat.error.provider_failed"), "error");
+          setStreamingState(false);
+        }
+      }
+    }
+
+    if (stopBtn) {
+      stopBtn.addEventListener("click", function () {
+        if (!isStreaming || !activeConversationId) return;
+        stopBtn.disabled = true;
+        setStatus(window._("chat.stopping"), "");
+        fetch("/api/conversations/" + encodeURIComponent(activeConversationId) + "/stop", {
+          method: "POST",
+          headers: { "X-CSRF-Token": window._csrfToken() }
+        })
+          .then(function () {
+            fetchActiveRuns();
+          })
+          .catch(function () {
+            if (isStreaming) stopBtn.disabled = false;
+          });
+      });
     }
 
     if (formEl && inputEl) {
@@ -1399,6 +1620,12 @@
     } else {
       refreshContextUsage();
     }
+    fetchActiveRuns().then(function (data) {
+      var activeConvs = data && Array.isArray(data.conversation_ids) ? data.conversation_ids : [];
+      if (activeConversationId && activeConvs.indexOf(activeConversationId) !== -1) {
+        attachToConversationStream(activeConversationId);
+      }
+    });
   }
 
   if (document.readyState === "loading") {

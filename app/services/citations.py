@@ -208,21 +208,55 @@ def citation_summary(citations: Sequence[ValidatedCitation]) -> dict[str, Any]:
 def summarize_used_sources(
     citations: Sequence[ValidatedCitation],
 ) -> list[dict[str, Any]]:
-    """Return unique valid cited sources (for UI used-source chips)."""
-    seen: set[int] = set()
+    """Return unique valid cited sources with all unique markers per source (for UI chips)."""
+    by_source: dict[int, dict[str, Any]] = {}
     used: list[dict[str, Any]] = []
     for cit in citations:
         if cit.status != "valid" or cit.source_id is None:
             continue
-        if cit.source_id in seen:
-            continue
-        seen.add(cit.source_id)
-        used.append(
-            {
+        entry = by_source.get(cit.source_id)
+        if entry is None:
+            entry = {
                 "source_id": cit.source_id,
                 "source_title": cit.source_title or "",
                 "chunk_id": cit.chunk_id,
                 "marker": cit.marker,
+                "markers": [cit.marker],
             }
-        )
+            by_source[cit.source_id] = entry
+            used.append(entry)
+        else:
+            markers = entry["markers"]
+            if cit.marker not in markers:
+                markers.append(cit.marker)
+    return used
+
+
+def summarize_used_sources_from_dicts(
+    citations: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Group serialized citation dicts by ``source_id`` preserving all unique valid markers."""
+    by_source: dict[int, dict[str, Any]] = {}
+    used: list[dict[str, Any]] = []
+    for item in citations:
+        if not isinstance(item, Mapping) or item.get("status") != "valid":
+            continue
+        sid = item.get("source_id")
+        if isinstance(sid, bool) or not isinstance(sid, int):
+            continue
+        marker = item.get("marker")
+        marker_str = marker if isinstance(marker, str) and marker else None
+        entry = by_source.get(sid)
+        if entry is None:
+            entry = {
+                "source_id": sid,
+                "source_title": item.get("source_title") or "",
+                "chunk_id": item.get("chunk_id"),
+                "marker": marker_str,
+                "markers": [marker_str] if marker_str else [],
+            }
+            by_source[sid] = entry
+            used.append(entry)
+        elif marker_str and marker_str not in entry["markers"]:
+            entry["markers"].append(marker_str)
     return used

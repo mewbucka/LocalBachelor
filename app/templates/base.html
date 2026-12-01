@@ -253,6 +253,7 @@
                               data-conversation-id="{{ conv.id }}"
                               aria-current="{{ 'true' if active_conversation_id|default(none) == conv.id else 'false' }}"
                               title="{{ conv.title }}">
+                        <span class="lb-activity-dot lb-chat-activity-dot" aria-hidden="true" title="{{ _('chat.generating_indicator') }}"></span>
                         <span class="lb-nav-label-truncate">{{ conv.title }}</span>
                       </button>
                       <button type="button"
@@ -616,6 +617,65 @@
           window.lbDeleteProject(pid, name, rowEl);
         });
       });
+
+      // Global background activity badges (active chat runs + indexing projects).
+      window.__lbActiveRuns = { conversation_ids: [], project_ids: [] };
+      window.lbApplyActiveRuns = function (data) {
+        if (!data || typeof data !== "object") return;
+        var convSet = {};
+        (Array.isArray(data.conversation_ids) ? data.conversation_ids : []).forEach(function (id) {
+          convSet[String(id)] = true;
+        });
+        var projSet = {};
+        (Array.isArray(data.project_ids) ? data.project_ids : []).forEach(function (id) {
+          projSet[String(id)] = true;
+        });
+        window.__lbActiveRuns = {
+          conversation_ids: Object.keys(convSet).map(Number),
+          project_ids: Object.keys(projSet).map(Number)
+        };
+        document.querySelectorAll(".lb-sidebar-chat-item").forEach(function (item) {
+          var cid = String(item.dataset.conversationId || "");
+          item.classList.toggle("is-generating", Boolean(convSet[cid]));
+        });
+        document.querySelectorAll(".lb-project-item").forEach(function (item) {
+          var pid = String(item.dataset.projectId || "");
+          item.classList.toggle("is-indexing", Boolean(projSet[pid]));
+        });
+      };
+
+      var activeRunsTimer = null;
+      window.lbRefreshActiveRuns = function () {
+        if (!document.getElementById("lb-project-create-form")) {
+          return Promise.resolve(window.__lbActiveRuns);
+        }
+        return fetch("/api/runs/active")
+          .then(function (res) {
+            return res.ok ? res.json() : null;
+          })
+          .then(function (data) {
+            if (data) {
+              window.lbApplyActiveRuns(data);
+              var hasAny =
+                (Array.isArray(data.conversation_ids) && data.conversation_ids.length > 0) ||
+                (Array.isArray(data.project_ids) && data.project_ids.length > 0);
+              if (hasAny && activeRunsTimer === null) {
+                activeRunsTimer = window.setInterval(window.lbRefreshActiveRuns, 3000);
+              } else if (!hasAny && activeRunsTimer !== null) {
+                window.clearInterval(activeRunsTimer);
+                activeRunsTimer = null;
+              }
+            }
+            return window.__lbActiveRuns;
+          })
+          .catch(function () {
+            return window.__lbActiveRuns;
+          });
+      };
+
+      if (document.getElementById("lb-project-create-form")) {
+        window.lbRefreshActiveRuns();
+      }
     })();
   </script>
 </body>

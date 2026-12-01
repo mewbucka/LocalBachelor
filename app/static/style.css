@@ -797,6 +797,7 @@ a.lb-toggle-btn:hover {
   min-width: 0;
   display: flex;
   align-items: center;
+  gap: 0.4rem;
   padding: 0.3rem 1.7rem 0.3rem 0.48rem;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
@@ -2834,9 +2835,48 @@ a.lb-toggle-btn:hover {
   color: var(--ink);
 }
 
-.lb-chat-send-btn {
+.lb-chat-send-btn,
+.lb-chat-stop-btn {
   padding: 0.55rem 1rem;
   font-size: 0.85rem;
+}
+
+.lb-chat-send-btn[hidden],
+.lb-chat-stop-btn[hidden] {
+  display: none;
+}
+
+/* -- sidebar background activity indicators (chat streaming & indexing) ---- */
+
+.lb-activity-dot {
+  display: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+  animation: lb-activity-pulse 1.35s ease-in-out infinite;
+}
+
+.lb-sidebar-chat-item.is-generating .lb-chat-activity-dot {
+  display: inline-block;
+}
+
+.lb-project-item.is-indexing > .lb-project-row .lb-project-activity-dot {
+  display: inline-block;
+}
+
+@keyframes lb-activity-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+    box-shadow: 0 0 0 0 var(--focus);
+  }
+  50% {
+    opacity: 0.55;
+    transform: scale(0.85);
+    box-shadow: 0 0 0 4px var(--accent-soft);
+  }
 }
 
 .lb-notes-toggle {

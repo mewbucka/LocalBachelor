@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 
@@ -9,25 +10,28 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.auth import get_current_user
 from app.db.session import get_db
 from app.i18n import request_locale, translate
-from app.models import Conversation, Message, User
+from app.models import Conversation, Message, Source, User
 from app.providers.chat import ChatProviderError, ReasoningEffort
-from app.repositories.conversations import ConversationRepository
+from app.repositories.conversations import ConversationRepository, auto_title_from_message
 from app.repositories.messages import MessageRepository, decode_json_field
 from app.repositories.projects import ProjectRepository
 from app.services.chat import (
     estimate_conversation_context_usage,
+    execute_chat_turn,
     format_sse_event,
     prepare_chat_turn,
     split_think_tags,
-    stream_chat_turn,
 )
+from app.services.citations import summarize_used_sources_from_dicts
 from app.services.compaction import CompactionError, compact_conversation
 from app.services.prompts import VALID_CHAT_MODES
+from app.services.runs import ActiveChatRun, ActiveRunManager, RunAlreadyActiveError
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["chat"])
@@ -92,23 +96,11 @@ def serialize_conversation(conv: Conversation) -> dict[str, object]:
 def serialize_message(msg: Message) -> dict[str, object]:
     citations = decode_json_field(msg.citations)
     provenance = decode_json_field(msg.provenance)
-    used_sources: list[dict[str, object]] = []
-    if isinstance(citations, list):
-        seen: set[int] = set()
-        for item in citations:
-            if not isinstance(item, dict) or item.get("status") != "valid":
-                continue
-            sid = item.get("source_id")
-            if isinstance(sid, int) and sid not in seen:
-                seen.add(sid)
-                used_sources.append(
-                    {
-                        "source_id": sid,
-                        "source_title": item.get("source_title") or "",
-                        "chunk_id": item.get("chunk_id"),
-                        "marker": item.get("marker"),
-                    }
-                )
+    used_sources: list[dict[str, object]] = (
+        summarize_used_sources_from_dicts(citations)
+        if isinstance(citations, list)
+        else []
+    )
     reasoning: str | None = None
     content = msg.content
     if isinstance(provenance, dict) and isinstance(provenance.get("reasoning"), str):
@@ -200,14 +192,18 @@ def rename_conversation(
 
 
 @router.delete("/api/conversations/{conversation_id}")
-def delete_conversation(
+async def delete_conversation(
     conversation_id: int,
     request: Request,
     db: Session = Depends(get_db),
     user: User | None = Depends(get_current_user),
 ) -> dict[str, object]:
-    """Delete caller's conversation and its messages."""
+    """Delete caller's conversation and its messages (stopping any active run first)."""
     current = _require_user(request, user)
+    if ConversationRepository(db, current.id).get(conversation_id) is None:
+        raise HTTPException(404, detail=translate("error.not_found", request_locale(request)))
+    run_manager: ActiveRunManager = request.app.state.run_manager
+    await run_manager.stop_run(current.id, conversation_id)
     if not ConversationRepository(db, current.id).delete(conversation_id):
         raise HTTPException(404, detail=translate("error.not_found", request_locale(request)))
     db.commit()
@@ -307,7 +303,117 @@ async def compact_conversation_endpoint(
     }
 
 
-# -- Chat SSE endpoint (architecture §8, §12) --------------------------------
+# -- Detached background chat streaming & active runs (architecture §8, §12) -
+
+
+@router.get("/api/runs/active")
+def get_active_runs(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User | None = Depends(get_current_user),
+) -> dict[str, list[int]]:
+    """Return active generating conversation IDs and active indexing project IDs for caller."""
+    current = _require_user(request, user)
+    run_manager: ActiveRunManager = request.app.state.run_manager
+    conv_ids = run_manager.active_conversation_ids(current.id)
+    indexing_projects = sorted(
+        {
+            int(pid)
+            for pid in db.scalars(
+                select(Source.project_id)
+                .where(
+                    Source.owner_id == current.id,
+                    Source.status.in_(("queued", "indexing")),
+                )
+                .distinct()
+            )
+        }
+    )
+    return {
+        "conversation_ids": conv_ids,
+        "project_ids": indexing_projects,
+    }
+
+
+@router.get("/api/conversations/{conversation_id}/stream")
+async def stream_conversation_run(
+    conversation_id: int,
+    request: Request,
+    user: User | None = Depends(get_current_user),
+) -> StreamingResponse:
+    """Replay buffered SSE events and tail live output for caller's active conversation run."""
+    current = _require_user(request, user)
+    locale = request_locale(request)
+    session_factory = request.app.state.session_factory
+
+    check_session: Session = session_factory()
+    try:
+        conv = ConversationRepository(check_session, current.id).get(conversation_id)
+        if conv is None:
+            raise HTTPException(404, detail=translate("error.not_found", locale))
+    finally:
+        check_session.close()
+
+    run_manager: ActiveRunManager = request.app.state.run_manager
+    active_run = run_manager.get_active(current.id, conversation_id)
+    if active_run is not None:
+        return StreamingResponse(
+            active_run.subscribe(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+                "X-Conversation-Id": str(conversation_id),
+            },
+        )
+
+    async def _idle_stream() -> AsyncIterator[str]:
+        yield format_sse_event(
+            "done",
+            {
+                "conversation_id": conversation_id,
+                "idle": True,
+                "already_completed": True,
+            },
+        )
+
+    return StreamingResponse(
+        _idle_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "X-Conversation-Id": str(conversation_id),
+        },
+    )
+
+
+@router.post("/api/conversations/{conversation_id}/stop")
+async def stop_conversation_run(
+    conversation_id: int,
+    request: Request,
+    user: User | None = Depends(get_current_user),
+) -> dict[str, object]:
+    """Cancel an active generation run for caller's conversation and persist partial output."""
+    current = _require_user(request, user)
+    locale = request_locale(request)
+    session_factory = request.app.state.session_factory
+
+    check_session: Session = session_factory()
+    try:
+        conv = ConversationRepository(check_session, current.id).get(conversation_id)
+        if conv is None:
+            raise HTTPException(404, detail=translate("error.not_found", locale))
+    finally:
+        check_session.close()
+
+    run_manager: ActiveRunManager = request.app.state.run_manager
+    stopped, message_id = await run_manager.stop_run(current.id, conversation_id)
+    return {
+        "stopped": stopped,
+        "conversation_id": conversation_id,
+        "message_id": message_id,
+    }
 
 
 @router.post("/api/chat")
@@ -316,7 +422,7 @@ async def chat_sse(
     request: Request,
     user: User | None = Depends(get_current_user),
 ) -> StreamingResponse:
-    """Grounded or assisted chat SSE endpoint.
+    """Grounded or assisted chat SSE endpoint backed by a detached background task.
 
     Streams ``status``, ``reasoning``, ``token``, ``citations``, ``done``, and ``error`` events.
     """
@@ -325,35 +431,45 @@ async def chat_sse(
 
     if body.mode not in VALID_CHAT_MODES:
         raise HTTPException(422, detail=translate("chat.error.invalid_mode", locale))
-    if not body.message.strip():
+    cleaned_message = body.message.strip()
+    if not cleaned_message:
         raise HTTPException(422, detail=translate("chat.error.empty_message", locale))
 
     session_factory = request.app.state.session_factory
     transport = _provider_transport(request)
     secrets = request.app.state.secrets
     engine = request.app.state.engine
+    run_manager: ActiveRunManager = request.app.state.run_manager
 
     def _translate_err(code: str) -> str:
         key = _CHAT_ERROR_KEYS.get(code, "chat.error.provider_failed")
         return translate(key, locale)
 
-    # Check if auto-compaction should trigger before preparing this turn.
+    # Short DB transaction: verify ownership, reject duplicate active run (409),
+    # create conversation if new, persist user message, and check auto-compaction.
     should_auto_compact = False
-    if body.conversation_id is not None:
-        check_session: Session = session_factory()
-        try:
-            if ProjectRepository(check_session, current.id).get(body.project_id) is None:
-                raise HTTPException(404, detail=translate("error.not_found", locale))
-            conv = ConversationRepository(check_session, current.id).get(body.conversation_id)
+    prep_session: Session = session_factory()
+    try:
+        if ProjectRepository(prep_session, current.id).get(body.project_id) is None:
+            raise HTTPException(404, detail=translate("error.not_found", locale))
+
+        conv_repo = ConversationRepository(prep_session, current.id)
+        if body.conversation_id is not None:
+            conv = conv_repo.get(body.conversation_id)
             if conv is None or conv.project_id != body.project_id:
                 raise HTTPException(404, detail=translate("error.not_found", locale))
+            if run_manager.has_active(current.id, conv.id):
+                raise HTTPException(
+                    409,
+                    detail=translate("chat.error.already_generating", locale),
+                )
             est = estimate_conversation_context_usage(
-                check_session,
+                prep_session,
                 owner_id=current.id,
-                conversation_id=body.conversation_id,
+                conversation_id=conv.id,
                 mode=body.mode,
                 include_notes=body.include_notes,
-                extra_user_message=body.message,
+                extra_user_message=cleaned_message,
             )
             threshold = int(est.get("auto_compact_threshold_pct", 0))
             if (
@@ -362,18 +478,30 @@ async def chat_sse(
                 and float(est.get("percent", 0.0)) >= float(threshold)
             ):
                 should_auto_compact = True
-        finally:
-            check_session.close()
+        else:
+            conv = conv_repo.create(body.project_id, auto_title_from_message(cleaned_message))
 
-    if should_auto_compact and body.conversation_id is not None:
-        conv_id_for_compact = body.conversation_id
+        user_msg = MessageRepository(prep_session, current.id).create(
+            conversation_id=conv.id,
+            role="user",
+            content=cleaned_message,
+            mode=body.mode,
+        )
+        prep_session.commit()
+        conv_id = conv.id
+        conv_title = conv.title
+        user_msg_id = user_msg.id
+    finally:
+        # CRITICAL: close DB session BEFORE spawning background task / opening SSE!
+        prep_session.close()
 
-        async def _auto_compact_then_stream() -> AsyncIterator[str]:
-            yield format_sse_event(
+    async def _run_background(run: ActiveChatRun) -> None:
+        if should_auto_compact:
+            run.publish(
                 "status",
                 {
                     "status": "compacting",
-                    "conversation_id": conv_id_for_compact,
+                    "conversation_id": conv_id,
                     "detail": translate("chat.context.compacting", locale),
                 },
             )
@@ -381,96 +509,113 @@ async def chat_sse(
                 comp_res = await compact_conversation(
                     session_factory=session_factory,
                     owner_id=current.id,
-                    conversation_id=conv_id_for_compact,
+                    conversation_id=conv_id,
                     secrets=secrets,
                     transport=transport,
                 )
-                yield format_sse_event(
+                run.publish(
                     "status",
                     {
                         "status": "compacted",
-                        "conversation_id": conv_id_for_compact,
+                        "conversation_id": conv_id,
                         "compacted_up_to_message_id": comp_res.compacted_up_to_message_id,
                         "detail": translate("chat.context.compacted_status", locale),
                     },
                 )
+            except asyncio.CancelledError:
+                run.publish(
+                    "done",
+                    {
+                        "conversation_id": conv_id,
+                        "conversation_title": conv_title,
+                        "user_message_id": user_msg_id,
+                        "mode": body.mode,
+                        "stopped": True,
+                        "empty": True,
+                    },
+                )
+                return
             except Exception:
                 logger.warning(
                     "auto-compaction failed; falling back to budget truncation",
-                    extra={"conversation_id": conv_id_for_compact},
+                    extra={"conversation_id": conv_id},
                     exc_info=True,
                 )
 
-            prep_session: Session = session_factory()
-            try:
-                turn = await prepare_chat_turn(
-                    prep_session,
-                    engine,
-                    owner_id=current.id,
-                    project_id=body.project_id,
-                    message=body.message,
-                    mode=body.mode,
-                    secrets=secrets,
-                    conversation_id=conv_id_for_compact,
-                    include_notes=body.include_notes,
-                    temperature=body.temperature,
-                    max_tokens=body.max_tokens,
-                    reasoning_effort=body.reasoning_effort,
-                    transport=transport,
-                )
-            finally:
-                prep_session.close()
+        turn_session: Session = session_factory()
+        try:
+            turn = await prepare_chat_turn(
+                turn_session,
+                engine,
+                owner_id=current.id,
+                project_id=body.project_id,
+                message=cleaned_message,
+                mode=body.mode,
+                secrets=secrets,
+                conversation_id=conv_id,
+                existing_user_message_id=user_msg_id,
+                include_notes=body.include_notes,
+                temperature=body.temperature,
+                max_tokens=body.max_tokens,
+                reasoning_effort=body.reasoning_effort,
+                transport=transport,
+            )
+        except asyncio.CancelledError:
+            run.publish(
+                "done",
+                {
+                    "conversation_id": conv_id,
+                    "conversation_title": conv_title,
+                    "user_message_id": user_msg_id,
+                    "mode": body.mode,
+                    "stopped": True,
+                    "empty": True,
+                },
+            )
+            return
+        except Exception:
+            logger.exception("chat turn preparation failed", extra={"conversation_id": conv_id})
+            run.publish(
+                "error",
+                {
+                    "error": "provider_error",
+                    "detail": _translate_err("provider_error"),
+                    "conversation_id": conv_id,
+                },
+            )
+            return
+        finally:
+            turn_session.close()
 
-            async for frame in stream_chat_turn(
-                turn,
-                session_factory=session_factory,
-                error_translator=_translate_err,
-            ):
-                yield frame
-
-        return StreamingResponse(
-            _auto_compact_then_stream(),
-            media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "X-Accel-Buffering": "no",
-            },
-        )
-
-    session: Session = session_factory()
-    try:
-        turn = await prepare_chat_turn(
-            session,
-            engine,
-            owner_id=current.id,
-            project_id=body.project_id,
-            message=body.message,
-            mode=body.mode,
-            secrets=secrets,
-            conversation_id=body.conversation_id,
-            include_notes=body.include_notes,
-            temperature=body.temperature,
-            max_tokens=body.max_tokens,
-            reasoning_effort=body.reasoning_effort,
-            transport=transport,
-        )
-    except LookupError:
-        raise HTTPException(404, detail=translate("error.not_found", locale)) from None
-    except ValueError:
-        raise HTTPException(422, detail=translate("chat.error.empty_message", locale)) from None
-    finally:
-        # CRITICAL: close DB session BEFORE streaming SSE tokens over HTTP!
-        session.close()
-
-    return StreamingResponse(
-        stream_chat_turn(
+        msg_id = await execute_chat_turn(
             turn,
             session_factory=session_factory,
+            emit=run.publish,
             error_translator=_translate_err,
-        ),
+        )
+        run.persisted_message_id = msg_id
+
+    try:
+        active_run = run_manager.start_run(
+            owner_id=current.id,
+            project_id=body.project_id,
+            conversation_id=conv_id,
+            mode=body.mode,
+            user_message_id=user_msg_id,
+            runner=_run_background,
+        )
+    except RunAlreadyActiveError:
+        raise HTTPException(
+            409,
+            detail=translate("chat.error.already_generating", locale),
+        ) from None
+
+    return StreamingResponse(
+        active_run.subscribe(),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
             "X-Accel-Buffering": "no",
+            "X-Conversation-Id": str(conv_id),
         },
     )

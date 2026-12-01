@@ -20,6 +20,7 @@ Pipeline stages:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -534,6 +535,7 @@ async def prepare_chat_turn(
     mode: str,
     secrets: SecretsBox,
     conversation_id: int | None = None,
+    existing_user_message_id: int | None = None,
     include_notes: bool = False,
     temperature: float | None = None,
     max_tokens: int | None = None,
@@ -560,10 +562,20 @@ async def prepare_chat_turn(
         conv = conv_repo.get(conversation_id)
         if conv is None or conv.project_id != project_id:
             raise LookupError(f"Conversation {conversation_id} not found")
-        all_prior_messages = msg_repo.list_by_conversation(conv.id)
+        all_conv_messages = msg_repo.list_by_conversation(conv.id)
     else:
         conv = conv_repo.create(project_id, auto_title_from_message(cleaned_message))
-        all_prior_messages = []
+        all_conv_messages = []
+
+    existing_user_msg: Message | None = None
+    if existing_user_message_id is not None:
+        for candidate in all_conv_messages:
+            if candidate.id == existing_user_message_id:
+                existing_user_msg = candidate
+                break
+        all_prior_messages = [m for m in all_conv_messages if m.id != existing_user_message_id]
+    else:
+        all_prior_messages = all_conv_messages
 
     compaction_summary = (conv.compaction_summary or "").strip()
     compacted_up_to_id = conv.compacted_up_to_message_id
@@ -589,14 +601,17 @@ async def prepare_chat_turn(
     )
     prompt_tpl = resolve_system_prompt(session, mode)
 
-    # Persist the user message row now so conversation history is durable.
-    user_msg = msg_repo.create(
-        conversation_id=conv.id,
-        role="user",
-        content=cleaned_message,
-        mode=mode,
-    )
-    session.commit()
+    # Persist the user message row now unless already persisted before spawning a background run.
+    if existing_user_msg is not None:
+        user_msg = existing_user_msg
+    else:
+        user_msg = msg_repo.create(
+            conversation_id=conv.id,
+            role="user",
+            content=cleaned_message,
+            mode=mode,
+        )
+        session.commit()
 
     # Retrieval: skipped gracefully in assisted mode when 0 active sources exist.
     has_sources = _has_active_sources(session, owner_id=owner_id, project_id=project_id)
@@ -817,6 +832,315 @@ def split_think_tags(text: str) -> tuple[str | None, str]:
     return reasoning, "".join(answer_parts)
 
 
+def _finalize_and_persist_turn(
+    turn: PreparedChatTurn,
+    *,
+    session_factory: sessionmaker[Session],
+    full_text: str,
+    full_reasoning: str,
+    model_version: str | None,
+    start_ts: float,
+    first_token_ts: float | None,
+    end_ts: float,
+    reported_prompt_tokens: int | None,
+    reported_completion_tokens: int | None,
+    llama_gen_tps: float | None,
+    llama_prompt_tps: float | None,
+    stopped: bool = False,
+) -> tuple[dict[str, Any], dict[str, Any], int]:
+    """Validate citations, build provenance/telemetry, persist assistant row, return event dicts."""
+    ttft_s = (
+        round(max(0.0, (first_token_ts - start_ts)), 2)
+        if first_token_ts is not None
+        else None
+    )
+    gen_origin = first_token_ts if first_token_ts is not None else start_ts
+    gen_duration_s = max(end_ts - gen_origin, 1e-4)
+    est_prompt_tokens = sum(
+        turn.chat_provider.estimate_tokens(m.content) for m in turn.chat_messages
+    )
+    est_completion_tokens = turn.chat_provider.estimate_tokens(
+        f"{full_reasoning}\n{full_text}" if full_reasoning else full_text
+    )
+    final_prompt_tokens = (
+        reported_prompt_tokens if reported_prompt_tokens is not None else est_prompt_tokens
+    )
+    final_completion_tokens = (
+        reported_completion_tokens
+        if reported_completion_tokens is not None
+        else est_completion_tokens
+    )
+
+    gen_tps: float | None = None
+    if llama_gen_tps is not None and llama_gen_tps > 0:
+        gen_tps = round(llama_gen_tps, 1)
+    elif final_completion_tokens > 0:
+        gen_tps = round(final_completion_tokens / gen_duration_s, 1)
+
+    prompt_tps: float | None = None
+    if llama_prompt_tps is not None and llama_prompt_tps > 0:
+        prompt_tps = round(llama_prompt_tps, 1)
+    elif (
+        reported_prompt_tokens is not None
+        and reported_prompt_tokens > 0
+        and ttft_s
+        and ttft_s > 0
+    ):
+        prompt_tps = round(reported_prompt_tokens / ttft_s, 1)
+
+    telemetry: dict[str, Any] = {
+        "gen_tps": gen_tps,
+        "prompt_tps": prompt_tps,
+        "ttft_s": ttft_s,
+        "prompt_tokens": final_prompt_tokens,
+        "completion_tokens": final_completion_tokens,
+    }
+
+    validated_citations = validate_citations(full_text, turn.marker_map, mode=turn.mode)
+    citations_payload = [c.to_dict() for c in validated_citations]
+    used_sources = summarize_used_sources(validated_citations)
+
+    base_bd = turn.context_usage.get("breakdown", {})
+    assistant_tokens = turn.chat_provider.estimate_tokens(full_text) + 8
+    updated_messages_tokens = int(base_bd.get("messages", 0)) + assistant_tokens
+
+    provenance = build_provenance_v1(
+        chat_model_id=turn.chat_provider.model_id,
+        chat_model_version=model_version,
+        params=turn.chat_params,
+        prompt_template_version=turn.prompt_template_version,
+        mode=turn.mode,
+        marker_map=turn.marker_map,
+        index_versions=turn.index_versions,
+        citations=validated_citations,
+    )
+    if full_reasoning:
+        provenance["reasoning"] = full_reasoning
+    if stopped:
+        provenance["stopped"] = True
+    provenance["telemetry"] = telemetry
+
+    # Persist assistant message + validated citations + versioned provenance ONLY AFTER validation.
+    session = session_factory()
+    try:
+        msg_repo = MessageRepository(session, turn.owner_id)
+        all_msgs_before = msg_repo.list_by_conversation(turn.conversation_id)
+        pending_assistant = Message(
+            id=10**12,
+            conversation_id=turn.conversation_id,
+            owner_id=turn.owner_id,
+            role="assistant",
+            content=full_text,
+            mode=turn.mode,
+        )
+        can_compact_after = can_compact_messages(
+            [*all_msgs_before, pending_assistant],
+            turn.compacted_up_to_message_id,
+        )
+        final_context_usage = compute_context_usage(
+            budget=int(turn.context_usage.get("budget", DEFAULT_CONTEXT_BUDGET)),
+            system_tokens=int(base_bd.get("system", 0)),
+            sources_tokens=int(base_bd.get("sources", 0)),
+            notes_tokens=int(base_bd.get("notes", 0)),
+            messages_tokens=updated_messages_tokens,
+            max_tokens=turn.chat_params.max_tokens,
+            auto_compact_threshold_pct=turn.auto_compact_threshold_pct,
+            can_compact=can_compact_after,
+            compacted_up_to_message_id=turn.compacted_up_to_message_id,
+            has_compaction_summary=turn.has_compaction_summary,
+        )
+        provenance["context_usage"] = final_context_usage
+        assistant_msg = msg_repo.create(
+            conversation_id=turn.conversation_id,
+            role="assistant",
+            content=full_text,
+            mode=turn.mode,
+            citations=citations_payload,
+            provenance=provenance,
+        )
+        session.commit()
+        assistant_message_id = assistant_msg.id
+        assistant_created_at = assistant_msg.created_at
+    finally:
+        session.close()
+
+    summary = citation_summary(validated_citations)
+    citations_event = {
+        "message_id": assistant_message_id,
+        "citations": citations_payload,
+        "sources": used_sources,
+        "valid_count": summary["valid_count"],
+        "invalid_count": summary["invalid_count"],
+        "has_invalid": summary["has_invalid"],
+    }
+    done_event: dict[str, Any] = {
+        "conversation_id": turn.conversation_id,
+        "conversation_title": turn.conversation_title,
+        "user_message_id": turn.user_message_id,
+        "message_id": assistant_message_id,
+        "created_at": assistant_created_at,
+        "mode": turn.mode,
+        "provenance": provenance,
+        "telemetry": telemetry,
+        "context_usage": final_context_usage,
+    }
+    if stopped:
+        done_event["stopped"] = True
+    return citations_event, done_event, assistant_message_id
+
+
+async def execute_chat_turn(
+    turn: PreparedChatTurn,
+    *,
+    session_factory: sessionmaker[Session],
+    emit: Callable[[str, Mapping[str, Any]], None],
+    error_translator: Callable[[str], str] | None = None,
+) -> int | None:
+    """Run one chat turn inside a detached background task, publishing events via ``emit``.
+
+    On cancellation (explicit Stop), closes the upstream LLM HTTP stream immediately
+    and persists any non-empty partial output after running citation validation.
+    Returns the persisted assistant ``message_id`` (or ``None`` if not persisted).
+    """
+    buffer: list[str] = []
+    reasoning_buffer: list[str] = []
+    splitter = _ThinkStreamSplitter()
+    model_version: str | None = turn.chat_provider.version
+    reported_prompt_tokens: int | None = None
+    reported_completion_tokens: int | None = None
+    llama_gen_tps: float | None = None
+    llama_prompt_tps: float | None = None
+
+    start_ts = time.perf_counter()
+    first_token_ts: float | None = None
+
+    try:
+        async for ev in turn.chat_provider.stream(turn.chat_messages, turn.chat_params):
+            if ev.type == "reasoning":
+                if ev.delta:
+                    if first_token_ts is None:
+                        first_token_ts = time.perf_counter()
+                    reasoning_buffer.append(ev.delta)
+                    emit("reasoning", {"delta": ev.delta})
+            elif ev.type == "token":
+                if ev.delta:
+                    if first_token_ts is None:
+                        first_token_ts = time.perf_counter()
+                    for kind, piece in splitter.feed(ev.delta):
+                        if not piece:
+                            continue
+                        if kind == "reasoning":
+                            reasoning_buffer.append(piece)
+                            emit("reasoning", {"delta": piece})
+                        else:
+                            buffer.append(piece)
+                            emit("token", {"delta": piece})
+            elif ev.type == "finish":
+                if ev.model_version:
+                    model_version = ev.model_version
+                if ev.prompt_tokens is not None:
+                    reported_prompt_tokens = ev.prompt_tokens
+                if ev.completion_tokens is not None:
+                    reported_completion_tokens = ev.completion_tokens
+                if ev.predicted_per_second is not None:
+                    llama_gen_tps = ev.predicted_per_second
+                if ev.prompt_per_second is not None:
+                    llama_prompt_tps = ev.prompt_per_second
+        for kind, piece in splitter.flush():
+            if not piece:
+                continue
+            if kind == "reasoning":
+                reasoning_buffer.append(piece)
+                emit("reasoning", {"delta": piece})
+            else:
+                buffer.append(piece)
+                emit("token", {"delta": piece})
+    except asyncio.CancelledError:
+        end_ts = time.perf_counter()
+        full_text = "".join(buffer)
+        full_reasoning = "".join(reasoning_buffer).strip()
+        if full_text.strip() or full_reasoning:
+            try:
+                citations_ev, done_ev, msg_id = _finalize_and_persist_turn(
+                    turn,
+                    session_factory=session_factory,
+                    full_text=full_text,
+                    full_reasoning=full_reasoning,
+                    model_version=model_version,
+                    start_ts=start_ts,
+                    first_token_ts=first_token_ts,
+                    end_ts=end_ts,
+                    reported_prompt_tokens=reported_prompt_tokens,
+                    reported_completion_tokens=reported_completion_tokens,
+                    llama_gen_tps=llama_gen_tps,
+                    llama_prompt_tps=llama_prompt_tps,
+                    stopped=True,
+                )
+                emit("citations", citations_ev)
+                emit("done", done_ev)
+                return msg_id
+            except Exception:
+                logger.exception(
+                    "failed to persist partial output after stop",
+                    extra={"conversation_id": turn.conversation_id},
+                )
+        emit(
+            "done",
+            {
+                "conversation_id": turn.conversation_id,
+                "conversation_title": turn.conversation_title,
+                "user_message_id": turn.user_message_id,
+                "mode": turn.mode,
+                "stopped": True,
+                "empty": True,
+            },
+        )
+        return None
+    except ChatProviderError as exc:
+        detail = error_translator(exc.code) if error_translator else exc.message
+        emit(
+            "error",
+            {
+                "error": exc.code,
+                "detail": detail,
+                "conversation_id": turn.conversation_id,
+            },
+        )
+        return None
+    except Exception:
+        logger.exception("chat stream failed", extra={"conversation_id": turn.conversation_id})
+        detail = error_translator("provider_error") if error_translator else "Chat streaming failed"
+        emit(
+            "error",
+            {
+                "error": "provider_error",
+                "detail": detail,
+                "conversation_id": turn.conversation_id,
+            },
+        )
+        return None
+
+    end_ts = time.perf_counter()
+    citations_ev, done_ev, msg_id = _finalize_and_persist_turn(
+        turn,
+        session_factory=session_factory,
+        full_text="".join(buffer),
+        full_reasoning="".join(reasoning_buffer).strip(),
+        model_version=model_version,
+        start_ts=start_ts,
+        first_token_ts=first_token_ts,
+        end_ts=end_ts,
+        reported_prompt_tokens=reported_prompt_tokens,
+        reported_completion_tokens=reported_completion_tokens,
+        llama_gen_tps=llama_gen_tps,
+        llama_prompt_tps=llama_prompt_tps,
+        stopped=False,
+    )
+    emit("citations", citations_ev)
+    emit("done", done_ev)
+    return msg_id
+
+
 async def stream_chat_turn(
     turn: PreparedChatTurn,
     *,
@@ -906,148 +1230,21 @@ async def stream_chat_turn(
         return
 
     end_ts = time.perf_counter()
-    full_text = "".join(buffer)
-    full_reasoning = "".join(reasoning_buffer).strip()
-
-    # Speed telemetry: prefer exact llama-server timings; otherwise compute from wall clock.
-    ttft_s = (
-        round(max(0.0, (first_token_ts - start_ts)), 2)
-        if first_token_ts is not None
-        else None
+    citations_ev, done_ev, _ = _finalize_and_persist_turn(
+        turn,
+        session_factory=session_factory,
+        full_text="".join(buffer),
+        full_reasoning="".join(reasoning_buffer).strip(),
+        model_version=model_version,
+        start_ts=start_ts,
+        first_token_ts=first_token_ts,
+        end_ts=end_ts,
+        reported_prompt_tokens=reported_prompt_tokens,
+        reported_completion_tokens=reported_completion_tokens,
+        llama_gen_tps=llama_gen_tps,
+        llama_prompt_tps=llama_prompt_tps,
+        stopped=False,
     )
-    gen_origin = first_token_ts if first_token_ts is not None else start_ts
-    gen_duration_s = max(end_ts - gen_origin, 1e-4)
-    est_prompt_tokens = sum(
-        turn.chat_provider.estimate_tokens(m.content) for m in turn.chat_messages
-    )
-    est_completion_tokens = turn.chat_provider.estimate_tokens(
-        f"{full_reasoning}\n{full_text}" if full_reasoning else full_text
-    )
-    final_prompt_tokens = (
-        reported_prompt_tokens if reported_prompt_tokens is not None else est_prompt_tokens
-    )
-    final_completion_tokens = (
-        reported_completion_tokens
-        if reported_completion_tokens is not None
-        else est_completion_tokens
-    )
-
-    gen_tps: float | None = None
-    if llama_gen_tps is not None and llama_gen_tps > 0:
-        gen_tps = round(llama_gen_tps, 1)
-    elif final_completion_tokens > 0:
-        gen_tps = round(final_completion_tokens / gen_duration_s, 1)
-
-    prompt_tps: float | None = None
-    if llama_prompt_tps is not None and llama_prompt_tps > 0:
-        prompt_tps = round(llama_prompt_tps, 1)
-    elif (
-        reported_prompt_tokens is not None
-        and reported_prompt_tokens > 0
-        and ttft_s
-        and ttft_s > 0
-    ):
-        prompt_tps = round(reported_prompt_tokens / ttft_s, 1)
-
-    telemetry: dict[str, Any] = {
-        "gen_tps": gen_tps,
-        "prompt_tps": prompt_tps,
-        "ttft_s": ttft_s,
-        "prompt_tokens": final_prompt_tokens,
-        "completion_tokens": final_completion_tokens,
-    }
-
-    validated_citations = validate_citations(full_text, turn.marker_map, mode=turn.mode)
-    citations_payload = [c.to_dict() for c in validated_citations]
-    used_sources = summarize_used_sources(validated_citations)
-
-    # Update context usage snapshot to include the newly generated assistant reply.
-    base_bd = turn.context_usage.get("breakdown", {})
-    assistant_tokens = turn.chat_provider.estimate_tokens(full_text) + 8
-    updated_messages_tokens = int(base_bd.get("messages", 0)) + assistant_tokens
-
-    provenance = build_provenance_v1(
-        chat_model_id=turn.chat_provider.model_id,
-        chat_model_version=model_version,
-        params=turn.chat_params,
-        prompt_template_version=turn.prompt_template_version,
-        mode=turn.mode,
-        marker_map=turn.marker_map,
-        index_versions=turn.index_versions,
-        citations=validated_citations,
-    )
-    if full_reasoning:
-        provenance["reasoning"] = full_reasoning
-    provenance["telemetry"] = telemetry
-
-    # Persist assistant message + validated citations + versioned provenance ONLY AFTER validation.
-    session = session_factory()
-    try:
-        msg_repo = MessageRepository(session, turn.owner_id)
-        all_msgs_before = msg_repo.list_by_conversation(turn.conversation_id)
-        pending_assistant = Message(
-            id=10**12,
-            conversation_id=turn.conversation_id,
-            owner_id=turn.owner_id,
-            role="assistant",
-            content=full_text,
-            mode=turn.mode,
-        )
-        can_compact_after = can_compact_messages(
-            [*all_msgs_before, pending_assistant],
-            turn.compacted_up_to_message_id,
-        )
-        final_context_usage = compute_context_usage(
-            budget=int(turn.context_usage.get("budget", DEFAULT_CONTEXT_BUDGET)),
-            system_tokens=int(base_bd.get("system", 0)),
-            sources_tokens=int(base_bd.get("sources", 0)),
-            notes_tokens=int(base_bd.get("notes", 0)),
-            messages_tokens=updated_messages_tokens,
-            max_tokens=turn.chat_params.max_tokens,
-            auto_compact_threshold_pct=turn.auto_compact_threshold_pct,
-            can_compact=can_compact_after,
-            compacted_up_to_message_id=turn.compacted_up_to_message_id,
-            has_compaction_summary=turn.has_compaction_summary,
-        )
-        provenance["context_usage"] = final_context_usage
-        assistant_msg = msg_repo.create(
-            conversation_id=turn.conversation_id,
-            role="assistant",
-            content=full_text,
-            mode=turn.mode,
-            citations=citations_payload,
-            provenance=provenance,
-        )
-        session.commit()
-        assistant_message_id = assistant_msg.id
-        assistant_created_at = assistant_msg.created_at
-    finally:
-        session.close()
-
     # Final SSE `citations` event delivered BEFORE `done` (§8).
-    summary = citation_summary(validated_citations)
-    yield format_sse_event(
-        "citations",
-        {
-            "message_id": assistant_message_id,
-            "citations": citations_payload,
-            "sources": used_sources,
-            "valid_count": summary["valid_count"],
-            "invalid_count": summary["invalid_count"],
-            "has_invalid": summary["has_invalid"],
-        },
-    )
-    yield format_sse_event(
-        "done",
-        {
-            "conversation_id": turn.conversation_id,
-            "conversation_title": turn.conversation_title,
-            "user_message_id": turn.user_message_id,
-            "message_id": assistant_message_id,
-            "created_at": assistant_created_at,
-            "mode": turn.mode,
-            "provenance": provenance,
-            "telemetry": telemetry,
-            "context_usage": final_context_usage,
-        },
-    )
+    yield format_sse_event("citations", citations_ev)
+    yield format_sse_event("done", done_ev)

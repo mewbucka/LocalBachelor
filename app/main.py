@@ -53,6 +53,7 @@ from app.db.engine import create_session_factory, init_engine
 from app.i18n import create_templates, request_locale, resolve_locale, translate
 from app.repositories.users import UserRepository
 from app.services.indexer import make_source_index_handler
+from app.services.runs import ActiveRunManager
 from app.services.worker import IngestionWorker
 
 logger = logging.getLogger(__name__)
@@ -149,10 +150,11 @@ def create_app(config_path: str | Path = "config.yaml") -> FastAPI:
     engine = init_engine(settings)
     session_factory = create_session_factory(engine)
     worker = IngestionWorker(session_factory)
+    run_manager = ActiveRunManager()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        """Startup: schema preflight + worker thread. Shutdown: stop worker + dispose engine."""
+        """Startup: schema preflight + worker thread. Shutdown: cancel runs + stop worker + DB."""
         result = run_preflight(engine)
         app.state.schema_status = result.status
         app.state.schema_head = result.head
@@ -170,6 +172,7 @@ def create_app(config_path: str | Path = "config.yaml") -> FastAPI:
         try:
             yield
         finally:
+            await run_manager.shutdown()
             worker.stop()
             engine.dispose()
 
@@ -178,6 +181,7 @@ def create_app(config_path: str | Path = "config.yaml") -> FastAPI:
     app.state.engine = engine
     app.state.session_factory = session_factory
     app.state.worker = worker
+    app.state.run_manager = run_manager
     # Task 1.1: the real session stack. Compact signed tokens (no
     # server-side session table); the signing key is config.yaml's
     # secret_key (roadmap rule 7).
