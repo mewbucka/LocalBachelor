@@ -193,7 +193,7 @@ Tasks marked (post-MVP) may land after.
 - [x] 5.1 English system prompt template with protected placeholders and
       grounding rules (cite [S<n>]; state absence; no paramemory; mirror
       requested structure; reply in user's language).
-- [ ] 5.2 Chat pipeline: retrieve → budget (chat tokenizer) → compose →
+- [x] 5.2 Chat pipeline: retrieve → budget (chat tokenizer) → compose →
       SSE; marker→chunk map at prompt time; persist message + versioned
       provenance AFTER validation.
 - [ ] 5.3 Citation validator, stream-then-validate: provisional markers

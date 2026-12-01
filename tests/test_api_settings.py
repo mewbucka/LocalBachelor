@@ -229,6 +229,7 @@ def test_get_settings_returns_every_registered_key(client):
         "chat_base_url",
         "chat_model_id",
         "chat_api_key",
+        "prompt_context_budget",
         "embedding_base_url",
         "embedding_model_id",
         "embedding_api_key",

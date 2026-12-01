@@ -6,8 +6,11 @@ is what alembic autogenerate and ``Base.metadata.create_all`` rely on.
 
 from app.models.base import Base, utc_now_iso
 from app.models.chunk import Chunk
+from app.models.conversation import Conversation
 from app.models.index_build import IndexBuild
 from app.models.job import Job
+from app.models.message import Message
+from app.models.note import Note
 from app.models.project import Project
 from app.models.settings import Setting
 from app.models.source import Source
@@ -16,8 +19,11 @@ from app.models.user import User
 __all__ = [
     "Base",
     "Chunk",
+    "Conversation",
     "IndexBuild",
     "Job",
+    "Message",
+    "Note",
     "Project",
     "Setting",
     "Source",

@@ -88,6 +88,7 @@
   "settings.chat_base_url": "Base URL",
   "settings.chat_model_id": "Model ID",
   "settings.chat_api_key": "API key",
+  "settings.prompt_context_budget": "Prompt context budget (tokens)",
   "settings.embedding_base_url": "Base URL",
   "settings.embedding_model_id": "Model ID",
   "settings.embedding_api_key": "API key",
@@ -174,5 +175,11 @@
   "sources.error.upload": "Failed to upload file",
   "sources.error.url_blocked": "URL is blocked by security policy",
   "sources.error.url_fetch_failed": "Could not fetch the URL",
-  "retrieval.error.empty_query": "Search query cannot be empty"
+  "retrieval.error.empty_query": "Search query cannot be empty",
+  "chat.untitled": "New conversation",
+  "chat.error.empty_message": "Message cannot be empty",
+  "chat.error.invalid_mode": "Unsupported chat mode",
+  "chat.error.invalid_title": "Conversation title must be 1–200 characters",
+  "chat.error.not_configured": "Chat provider is not configured. Open Settings to configure a chat endpoint and model.",
+  "chat.error.provider_failed": "Failed to generate a response from the chat provider"
 }

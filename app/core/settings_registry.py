@@ -133,6 +133,15 @@ SETTING_SPECS: dict[str, SettingSpec] = {
         section="chat",
         secret=True,
     ),
+    "prompt_context_budget": SettingSpec(
+        name="prompt_context_budget",
+        type="int",
+        default=6000,
+        scope="personal",
+        section="chat",
+        min=1000,
+        max=128000,
+    ),
     # --- Embedding provider (personal, admin-default fallback) ---
     "embedding_base_url": SettingSpec(
         name="embedding_base_url",

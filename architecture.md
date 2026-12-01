@@ -849,8 +849,14 @@ Items not covered by Locked decisions v3. Each gets resolved here before
 its implementing task; the resolution is then promoted into the relevant
 section above.
 
-1. **Default prompt context budget** (chat tokens) — pick once the
-   target chat model's context window is known (before Phase 5).
+1. **Default prompt context budget** (chat tokens) — RESOLVED (task 5.2).
+   Settings-driven key `prompt_context_budget` (`int`, bounds `1000..128000`,
+   default **`6000`** chat tokens, personal scope with admin-default fallback).
+   Counted in the chat tokenizer (`ChatProvider.estimate_tokens`, falling back
+   to 2.0 chars/token per §17 item 2). Budget allocates system template + user
+   message + optional notes first, then retrieved chunks in relevance order,
+   then recent conversation turns in remaining space. **Status:** RESOLVED
+   (task 5.2).
 2. **Conservative token-estimation fallback** — RESOLVED (task 2.3).
    When a chat or embedding provider does not expose a native tokenizer,
    `estimate_tokens(text)` uses a conservative, Cyrillic-safe fallback of
@@ -863,8 +869,13 @@ section above.
 3. **FTS5 tokenizer for uk/en text** — `unicode61` by default; ICU
    variant if the server SQLite build supports it; decide via the 0.6
    probe and Phase 4 eval runs.
-4. **Conversation grouping** — flat per-project messages vs named
-   conversations; resolve before Phase 5.
+4. **Conversation grouping** — RESOLVED (task 5.2). **Named conversations per
+   project** (`conversations` table with `owner_id`, `project_id`, `title`,
+   `created_at`). When `POST /api/chat` is called without `conversation_id`, a
+   new conversation is created and auto-titled from the first user message
+   (`auto_title_from_message`). Users can list, create, switch, rename, and
+   delete conversations via `/api/projects/{id}/conversations` and
+   `/api/conversations/{id}`. **Status:** RESOLVED (task 5.2).
 5. **Retired index version retention** — RESOLVED (task 3.8). **Immediate
    GC after swap** for bulk rows (`chunks`, `vec0`, `chunks_fts`) while
    retaining the lightweight `index_builds` row (`state='retired'` /

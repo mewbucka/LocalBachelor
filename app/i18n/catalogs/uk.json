@@ -88,6 +88,7 @@
   "settings.chat_base_url": "Базовий URL",
   "settings.chat_model_id": "ID моделі",
   "settings.chat_api_key": "API-ключ",
+  "settings.prompt_context_budget": "Бюджет контексту (токени)",
   "settings.embedding_base_url": "Базовий URL",
   "settings.embedding_model_id": "ID моделі",
   "settings.embedding_api_key": "API-ключ",
@@ -174,5 +175,11 @@
   "sources.error.upload": "Не вдалося завантажити файл",
   "sources.error.url_blocked": "URL заблоковано політикою безпеки",
   "sources.error.url_fetch_failed": "Не вдалося завантажити URL",
-  "retrieval.error.empty_query": "Пошуковий запит не може бути порожнім"
+  "retrieval.error.empty_query": "Пошуковий запит не може бути порожнім",
+  "chat.untitled": "Нова розмова",
+  "chat.error.empty_message": "Повідомлення не може бути порожнім",
+  "chat.error.invalid_mode": "Непідтримуваний режим чату",
+  "chat.error.invalid_title": "Назва розмови має містити від 1 до 200 символів",
+  "chat.error.not_configured": "Провайдер чату не налаштований. Відкрийте Налаштування, щоб задати адресу та модель.",
+  "chat.error.provider_failed": "Не вдалося отримати відповідь від провайдера чату"
 }

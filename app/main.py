@@ -21,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
+from app.api.chat import router as chat_router
 from app.api.jobs import router as jobs_router
 from app.api.lang import router as lang_router
 from app.api.pages import router as pages_router
@@ -418,6 +419,7 @@ def create_app(config_path: str | Path = "config.yaml") -> FastAPI:
     app.include_router(projects_router)
     app.include_router(sources_router)
     app.include_router(retrieval_router)
+    app.include_router(chat_router)
     app.include_router(jobs_router)
     app.include_router(settings_router)
     app.include_router(theme_router)
