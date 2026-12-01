@@ -14,7 +14,6 @@ from app.models import User
 from app.repositories.projects import ProjectRepository
 from app.services.indexer import resolve_user_embedding_provider
 from app.services.retrieval import (
-    DEFAULT_CANDIDATES,
     DEFAULT_RRF_K,
     RetrievalResult,
     retrieve,
@@ -27,9 +26,9 @@ class RetrievalRequest(BaseModel):
     project_id: int
     query: str
     top_k: int | None = Field(default=None, ge=1, le=20)
-    candidates: int = Field(default=DEFAULT_CANDIDATES, ge=1, le=50)
+    candidates: int | None = Field(default=None, ge=1, le=50)
     rrf_k: int = Field(default=DEFAULT_RRF_K, ge=1, le=1000)
-    parent_expansion: bool = True
+    parent_expansion: bool | None = None
     dedupe_by_parent: bool = True
 
 

@@ -46,7 +46,7 @@ def test_run_retrieval_eval_writes_versioned_json_matching_schema(tmp_path: Path
     assert params["chunk_overlap_tokens"] == 60
     assert params["embedding_model_id"] == "offline-hash-v1"
     assert params["embedding_dim"] == 256
-    assert params["retrieval"] == {"candidates": 10, "top_k": 5, "rrf_k": 60}
+    assert params["retrieval"] == {"candidates": 12, "top_k": 5, "rrf_k": 60}
     assert params["prompt_template_version"] == 1
 
     # 8 fixtures: 6 answerable with float recall, 2 unanswerable with None recall.

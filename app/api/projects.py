@@ -28,6 +28,8 @@ from app.services.chat import (
     resolve_user_auto_compact_threshold,
     resolve_user_chat_model_info,
     resolve_user_context_budget,
+    resolve_user_default_chat_mode,
+    resolve_user_show_telemetry_footer,
 )
 
 router = APIRouter(tags=["projects"])
@@ -204,6 +206,8 @@ def project_page(
 
     _, chat_model_id = resolve_user_chat_model_info(db, user.id)
     chat_supports_reasoning = detect_reasoning_support(chat_model_id)
+    default_chat_mode = resolve_user_default_chat_mode(db, user.id)
+    show_telemetry_footer = resolve_user_show_telemetry_footer(db, user.id)
     if active_conv is not None:
         initial_context_usage = estimate_conversation_context_usage(
             db,
@@ -236,6 +240,8 @@ def project_page(
             "initial_messages": initial_messages,
             "initial_context_usage": initial_context_usage,
             "chat_supports_reasoning": chat_supports_reasoning,
+            "default_chat_mode": default_chat_mode,
+            "show_telemetry_footer": show_telemetry_footer,
             "sidebar_projects": repo.list(),
             "active_project_id": project.id,
             "is_admin": user.role == "admin",

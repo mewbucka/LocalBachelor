@@ -38,12 +38,13 @@ payload) is the API layer's job — it has the session.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Literal
 
 from app.providers.registry import CHAT_PROVIDER_IDS, EMBEDDING_PROVIDER_IDS
 
-SettingType = Literal["enum", "int", "str"]
+SettingType = Literal["enum", "int", "float", "bool", "str"]
 SettingScope = Literal["personal", "admin_default_only"]
 SettingSection = Literal["chat", "embeddings", "search", "ingestion", "ui"]
 
@@ -80,10 +81,12 @@ class SettingSpec:
     secret: bool = False
     #: Allowed values, ``type == "enum"`` only.
     enum_values: tuple[str, ...] = ()
-    #: Inclusive lower bound, ``type == "int"`` only.
-    min: int | None = None
-    #: Inclusive upper bound, ``type == "int"`` only.
-    max: int | None = None
+    #: Inclusive lower bound, ``type in ("int", "float")`` only.
+    min: int | float | None = None
+    #: Inclusive upper bound, ``type in ("int", "float")`` only.
+    max: int | float | None = None
+    #: Step increment for numeric UI inputs (``type == "float"``).
+    step: float | None = None
 
 
 class SettingValidationError(Exception):
@@ -102,25 +105,7 @@ class SettingValidationError(Exception):
 
 
 SETTING_SPECS: dict[str, SettingSpec] = {
-    # --- UI (personal) ---
-    "theme": SettingSpec(
-        name="theme",
-        type="enum",
-        default="light",
-        scope="personal",
-        section="ui",
-        enum_values=("light", "dark"),
-    ),
-    "top_k": SettingSpec(
-        name="top_k",
-        type="int",
-        default=5,
-        scope="personal",
-        section="ui",
-        min=1,
-        max=20,
-    ),
-    # --- Chat provider (personal, admin-default fallback) ---
+    # --- Chat provider & generation (personal, admin-default fallback) ---
     "chat_provider": SettingSpec(
         name="chat_provider",
         type="enum",
@@ -142,6 +127,25 @@ SETTING_SPECS: dict[str, SettingSpec] = {
         scope="personal",
         section="chat",
         secret=True,
+    ),
+    "chat_temperature": SettingSpec(
+        name="chat_temperature",
+        type="float",
+        default=0.4,
+        scope="personal",
+        section="chat",
+        min=0.0,
+        max=2.0,
+        step=0.1,
+    ),
+    "chat_max_output_tokens": SettingSpec(
+        name="chat_max_output_tokens",
+        type="int",
+        default=4096,
+        scope="personal",
+        section="chat",
+        min=256,
+        max=65536,
     ),
     "prompt_context_budget": SettingSpec(
         name="prompt_context_budget",
@@ -214,6 +218,24 @@ SETTING_SPECS: dict[str, SettingSpec] = {
         scope="personal",
         section="embeddings",
     ),
+    "embedding_batch_size": SettingSpec(
+        name="embedding_batch_size",
+        type="int",
+        default=8,
+        scope="personal",
+        section="embeddings",
+        min=1,
+        max=64,
+    ),
+    "embedding_timeout_s": SettingSpec(
+        name="embedding_timeout_s",
+        type="int",
+        default=300,
+        scope="personal",
+        section="embeddings",
+        min=30,
+        max=900,
+    ),
     # --- Search (personal) ---
     "search_provider": SettingSpec(
         name="search_provider",
@@ -226,7 +248,7 @@ SETTING_SPECS: dict[str, SettingSpec] = {
     "searxng_url": SettingSpec(
         name="searxng_url", type="str", default="", scope="personal", section="search"
     ),
-    # --- Ingestion (admin-default-only; shared chunker config) ---
+    # --- Document processing & retrieval ---
     "chunk_target_tokens": SettingSpec(
         name="chunk_target_tokens",
         type="int",
@@ -244,6 +266,55 @@ SETTING_SPECS: dict[str, SettingSpec] = {
         section="ingestion",
         min=0,
         max=500,
+    ),
+    "top_k": SettingSpec(
+        name="top_k",
+        type="int",
+        default=5,
+        scope="personal",
+        section="ingestion",
+        min=1,
+        max=20,
+    ),
+    "retrieval_candidates": SettingSpec(
+        name="retrieval_candidates",
+        type="int",
+        default=12,
+        scope="personal",
+        section="ingestion",
+        min=5,
+        max=50,
+    ),
+    "parent_chunk_expansion": SettingSpec(
+        name="parent_chunk_expansion",
+        type="bool",
+        default=True,
+        scope="personal",
+        section="ingestion",
+    ),
+    # --- Interface (personal) ---
+    "theme": SettingSpec(
+        name="theme",
+        type="enum",
+        default="light",
+        scope="personal",
+        section="ui",
+        enum_values=("light", "dark"),
+    ),
+    "default_chat_mode": SettingSpec(
+        name="default_chat_mode",
+        type="enum",
+        default="assisted",
+        scope="personal",
+        section="ui",
+        enum_values=("assisted", "sources_only"),
+    ),
+    "show_telemetry_footer": SettingSpec(
+        name="show_telemetry_footer",
+        type="bool",
+        default=True,
+        scope="personal",
+        section="ui",
     ),
 }
 
@@ -270,6 +341,21 @@ def validate_value(spec: SettingSpec, raw: object) -> object:
         if spec.min is not None and raw < spec.min:
             raise SettingValidationError(spec.name, "invalid_value")
         if spec.max is not None and raw > spec.max:
+            raise SettingValidationError(spec.name, "invalid_value")
+        return raw
+    if spec.type == "float":
+        if isinstance(raw, bool) or not isinstance(raw, int | float):
+            raise SettingValidationError(spec.name, "invalid_value")
+        val = float(raw)
+        if not math.isfinite(val):
+            raise SettingValidationError(spec.name, "invalid_value")
+        if spec.min is not None and val < float(spec.min):
+            raise SettingValidationError(spec.name, "invalid_value")
+        if spec.max is not None and val > float(spec.max):
+            raise SettingValidationError(spec.name, "invalid_value")
+        return val
+    if spec.type == "bool":
+        if not isinstance(raw, bool):
             raise SettingValidationError(spec.name, "invalid_value")
         return raw
     # type == "str"

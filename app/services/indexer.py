@@ -264,12 +264,12 @@ def index_source(
         # during HTTP! Progress is written in a quick separate transaction AFTER
         # each batch returns.
         total_leaves = len(leaf_drafts)
-        raw_batch_size = getattr(provider, "_batch_size", 32)
+        raw_batch_size = getattr(provider, "_batch_size", 8)
         batch_size = (
             raw_batch_size
             if isinstance(raw_batch_size, int) and not isinstance(raw_batch_size, bool)
             and raw_batch_size >= 1
-            else 32
+            else 8
         )
         _report_progress("embedding", 0, total_leaves)
 

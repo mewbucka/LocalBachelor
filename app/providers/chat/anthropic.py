@@ -100,6 +100,8 @@ class AnthropicChatProvider:
         api_key: str | None = None,
         *,
         fallback_models: Sequence[ModelInfo] = ANTHROPIC_FALLBACK_MODELS,
+        default_temperature: float | None = None,
+        default_max_tokens: int | None = None,
         timeout: float = _DEFAULT_TIMEOUT,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
@@ -107,6 +109,8 @@ class AnthropicChatProvider:
         self._model_id = model_id.strip()
         self._api_key = api_key.strip() if api_key else None
         self._fallback_models = tuple(fallback_models)
+        self._default_temperature = default_temperature
+        self._default_max_tokens = default_max_tokens
         self._timeout = timeout
         self._transport = transport
         self._version: str | None = None
@@ -154,7 +158,11 @@ class AnthropicChatProvider:
         max_tokens = (
             params.max_tokens
             if params is not None and params.max_tokens is not None
-            else _DEFAULT_MAX_TOKENS
+            else (
+                self._default_max_tokens
+                if self._default_max_tokens is not None
+                else _DEFAULT_MAX_TOKENS
+            )
         )
         if thinking_budget is not None and max_tokens <= thinking_budget:
             max_tokens = thinking_budget + _DEFAULT_MAX_TOKENS
@@ -168,9 +176,14 @@ class AnthropicChatProvider:
             payload["system"] = system_text
         if thinking_budget is not None:
             payload["thinking"] = {"type": "enabled", "budget_tokens": thinking_budget}
+        temperature = (
+            params.temperature
+            if params is not None and params.temperature is not None
+            else self._default_temperature
+        )
+        if temperature is not None and thinking_budget is None:
+            payload["temperature"] = temperature
         if params is not None:
-            if params.temperature is not None and thinking_budget is None:
-                payload["temperature"] = params.temperature
             if params.top_p is not None:
                 payload["top_p"] = params.top_p
             if params.stop:

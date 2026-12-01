@@ -88,9 +88,23 @@
                  value="{{ item.value }}"
                  {% if item.min is not none %}min="{{ item.min }}"{% endif %}
                  {% if item.max is not none %}max="{{ item.max }}"{% endif %}
+                 {% if item.step is not none %}step="{{ item.step }}"{% endif %}
                  data-setting-key="{{ item.key }}"
-                 data-setting-type="int"
+                 data-setting-type="{{ item.setting_type }}"
                  {% if not item.editable %}disabled aria-disabled="true"{% endif %}>
+          {% elif item.input_type == "checkbox" %}
+          <label class="lb-setting-switch" for="setting-{{ item.key }}">
+            <input class="lb-setting-checkbox"
+                   id="setting-{{ item.key }}"
+                   name="{{ item.key }}"
+                   type="checkbox"
+                   {% if item.checked %}checked{% endif %}
+                   data-setting-key="{{ item.key }}"
+                   data-setting-type="bool"
+                   {% if not item.editable %}disabled aria-disabled="true"{% endif %}>
+            <span class="lb-setting-switch-track" aria-hidden="true"></span>
+            <span class="lb-setting-switch-text">{{ _("settings.toggle.enabled") if item.checked else _("settings.toggle.disabled") }}</span>
+          </label>
           {% elif item.input_type == "password" %}
           <input class="lb-setting-input"
                  id="setting-{{ item.key }}"
@@ -154,7 +168,7 @@
       {% endif %}
       {% endfor %}
 
-      {% if not section.editable %}
+      {% if section.has_admin_only and not is_admin %}
       <p class="lb-settings-admin-note">{{ _("settings.admin_only_hint") }}</p>
       {% endif %}
 
@@ -277,12 +291,29 @@
         if (kind === "int") {
           var parsed = parseInt(el.value, 10);
           payload[key] = Number.isNaN(parsed) ? el.value : parsed;
+        } else if (kind === "float") {
+          var parsedFloat = parseFloat(el.value);
+          payload[key] = Number.isNaN(parsedFloat) ? el.value : parsedFloat;
+        } else if (kind === "bool") {
+          payload[key] = Boolean(el.checked);
         } else {
           payload[key] = el.value;
         }
       });
       return payload;
     }
+
+    root.querySelectorAll(".lb-setting-checkbox").forEach(function (checkbox) {
+      checkbox.addEventListener("change", function () {
+        var label = checkbox.closest(".lb-setting-switch");
+        var textEl = label ? label.querySelector(".lb-setting-switch-text") : null;
+        if (textEl) {
+          textEl.textContent = checkbox.checked
+            ? window._("settings.toggle.enabled")
+            : window._("settings.toggle.disabled");
+        }
+      });
+    });
 
     function setStatus(sectionKey, text, state) {
       var statusEl = root.querySelector('[data-section-status="' + sectionKey + '"]');

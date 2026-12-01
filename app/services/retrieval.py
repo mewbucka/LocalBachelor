@@ -35,8 +35,9 @@ from app.repositories.projects import ProjectRepository
 from app.repositories.settings import SettingsRepository
 
 DEFAULT_RRF_K = 60
-DEFAULT_CANDIDATES = 10
+DEFAULT_CANDIDATES = 12
 DEFAULT_TOP_K = 5
+DEFAULT_PARENT_CHUNK_EXPANSION = True
 
 #: Matches Unicode letter/digit runs (English, Ukrainian/Cyrillic, numbers).
 _TOKEN_RE = re.compile(r"[^\W_]+", flags=re.UNICODE)
@@ -160,6 +161,34 @@ def resolve_user_top_k(session: Session, owner_id: int) -> int:
     spec = SETTING_SPECS["top_k"]
     val, _ = resolve_effective_value(spec, own_repo.get("top_k"), admin_repo.get("top_k"))
     return int(val) if isinstance(val, int) and not isinstance(val, bool) else DEFAULT_TOP_K
+
+
+def resolve_user_retrieval_candidates(session: Session, owner_id: int) -> int:
+    """Resolve effective ``retrieval_candidates`` for ``owner_id``."""
+    user = session.get(User, owner_id)
+    own_repo = SettingsRepository(session, owner_id, actor=user)
+    admin_repo = SettingsRepository(session, None, actor=user)
+    spec = SETTING_SPECS["retrieval_candidates"]
+    val, _ = resolve_effective_value(
+        spec,
+        own_repo.get("retrieval_candidates"),
+        admin_repo.get("retrieval_candidates"),
+    )
+    return int(val) if isinstance(val, int) and not isinstance(val, bool) else DEFAULT_CANDIDATES
+
+
+def resolve_user_parent_chunk_expansion(session: Session, owner_id: int) -> bool:
+    """Resolve effective ``parent_chunk_expansion`` for ``owner_id``."""
+    user = session.get(User, owner_id)
+    own_repo = SettingsRepository(session, owner_id, actor=user)
+    admin_repo = SettingsRepository(session, None, actor=user)
+    spec = SETTING_SPECS["parent_chunk_expansion"]
+    val, _ = resolve_effective_value(
+        spec,
+        own_repo.get("parent_chunk_expansion"),
+        admin_repo.get("parent_chunk_expansion"),
+    )
+    return val if isinstance(val, bool) else DEFAULT_PARENT_CHUNK_EXPANSION
 
 
 def _active_project_sources(
@@ -417,9 +446,9 @@ async def retrieve(
     embedding_provider: EmbeddingProvider | None = None,
     query_vector: Sequence[float] | None = None,
     top_k: int | None = None,
-    candidates: int = DEFAULT_CANDIDATES,
+    candidates: int | None = None,
     rrf_k: int = DEFAULT_RRF_K,
-    parent_expansion: bool = True,
+    parent_expansion: bool | None = None,
     dedupe_by_parent: bool = True,
     reranker: Reranker | None = None,
 ) -> RetrievalResult:
@@ -430,7 +459,17 @@ async def retrieve(
     resolved_top_k = top_k if top_k is not None else resolve_user_top_k(session, owner_id)
     if resolved_top_k < 1:
         raise ValueError("top_k must be >= 1")
-    effective_candidates = max(candidates, resolved_top_k)
+    resolved_candidates = (
+        candidates
+        if candidates is not None
+        else resolve_user_retrieval_candidates(session, owner_id)
+    )
+    resolved_parent_expansion = (
+        parent_expansion
+        if parent_expansion is not None
+        else resolve_user_parent_chunk_expansion(session, owner_id)
+    )
+    effective_candidates = max(resolved_candidates, resolved_top_k)
 
     # Tenant check: verify project belongs to owner_id.
     project = ProjectRepository(session, owner_id).get(project_id)
@@ -602,7 +641,7 @@ async def retrieve(
         seen_groups.add(group_key)
 
         parent = parent_by_id.get(leaf.parent_id) if leaf.parent_id is not None else None
-        should_expand = parent_expansion and parent is not None
+        should_expand = resolved_parent_expansion and parent is not None
         context_text = parent.text if should_expand and parent is not None else leaf.text
 
         expanded_chunks.append(

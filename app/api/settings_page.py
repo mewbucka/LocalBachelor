@@ -42,8 +42,15 @@ _PROVIDER_ENUM_KEYS: frozenset[str] = frozenset({"chat_provider", "embedding_pro
 
 #: Keys that render an inline helper hint under their label on ``/settings``.
 _SETTING_HINT_KEYS: dict[str, str] = {
+    "chat_temperature": "settings.chat_temperature_hint",
+    "chat_max_output_tokens": "settings.chat_max_output_tokens_hint",
     "prompt_context_budget": "settings.prompt_context_budget_hint",
     "auto_compact_threshold_pct": "settings.auto_compact_threshold_pct_hint",
+    "embedding_batch_size": "settings.embedding_batch_size_hint",
+    "embedding_timeout_s": "settings.embedding_timeout_s_hint",
+    "retrieval_candidates": "settings.retrieval_candidates_hint",
+    "parent_chunk_expansion": "settings.parent_chunk_expansion_hint",
+    "show_telemetry_footer": "settings.show_telemetry_footer_hint",
 }
 
 #: Threshold above which ``prompt_context_budget`` triggers a high-context warning.
@@ -61,7 +68,9 @@ def _input_type(spec: SettingSpec) -> str:
         return "password"
     if spec.type == "enum":
         return "select"
-    if spec.type == "int":
+    if spec.type == "bool":
+        return "checkbox"
+    if spec.type in ("int", "float"):
         return "number"
     return "text"
 
@@ -90,6 +99,7 @@ def _build_sections(
     for section in SECTION_ORDER:
         rows: list[dict[str, object]] = []
         section_editable = False
+        section_has_admin_only = False
         for key in keys_in_section(section):
             spec = SETTING_SPECS[key]
             entry = entries[key]
@@ -97,6 +107,8 @@ def _build_sections(
             value = entry["value"]
             re_enter = entry.get("re_enter_required") is True
             editable = is_admin or spec.scope == "personal"
+            if spec.scope == "admin_default_only":
+                section_has_admin_only = True
             if editable:
                 section_editable = True
 
@@ -162,10 +174,13 @@ def _build_sections(
                     "high_context_warning": key == "prompt_context_budget",
                     "high_context_warning_active": show_high_context_warning,
                     "input_type": _input_type(spec),
+                    "setting_type": "secret" if spec.secret else spec.type,
                     "value": raw_value,
+                    "checked": bool(value) if spec.type == "bool" else False,
                     "placeholder": placeholder,
                     "min": spec.min,
                     "max": spec.max,
+                    "step": spec.step,
                     "options": options,
                     "secret": spec.secret,
                     "secret_stored": is_secret_stored,
@@ -186,6 +201,7 @@ def _build_sections(
                 "title": translate(f"settings.section.{section}", locale),
                 "rows": rows,
                 "editable": section_editable,
+                "has_admin_only": section_has_admin_only,
                 "testable": section in _TESTABLE_SECTIONS,
                 "notice": (
                     translate("settings.embeddings_reindex_warning", locale)

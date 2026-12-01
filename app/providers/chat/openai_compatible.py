@@ -69,6 +69,8 @@ class OpenAICompatibleChatProvider:
         models_path: str = "/models",
         fallback_models: Sequence[ModelInfo] = (),
         verify_completion: bool = False,
+        default_temperature: float | None = None,
+        default_max_tokens: int | None = None,
         timeout: float = _DEFAULT_TIMEOUT,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
@@ -80,6 +82,8 @@ class OpenAICompatibleChatProvider:
         self._models_path = models_path if models_path.startswith("/") else f"/{models_path}"
         self._fallback_models = tuple(fallback_models)
         self._verify_completion = verify_completion
+        self._default_temperature = default_temperature
+        self._default_max_tokens = default_max_tokens
         self._timeout = timeout
         self._transport = transport
         self._version: str | None = None
@@ -125,11 +129,21 @@ class OpenAICompatibleChatProvider:
             "messages": [{"role": m.role, "content": m.content} for m in messages],
             "stream": True,
         }
+        temperature = (
+            params.temperature
+            if params is not None and params.temperature is not None
+            else self._default_temperature
+        )
+        max_tokens = (
+            params.max_tokens
+            if params is not None and params.max_tokens is not None
+            else self._default_max_tokens
+        )
+        if temperature is not None:
+            payload["temperature"] = temperature
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
         if params is not None:
-            if params.temperature is not None:
-                payload["temperature"] = params.temperature
-            if params.max_tokens is not None:
-                payload["max_tokens"] = params.max_tokens
             if params.top_p is not None:
                 payload["top_p"] = params.top_p
             if params.stop:

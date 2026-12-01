@@ -112,6 +112,9 @@ def _prepare_google_payload(
     messages: Sequence[ChatMessage],
     model_id: str,
     params: ChatParams | None,
+    *,
+    default_temperature: float | None = None,
+    default_max_tokens: int | None = None,
 ) -> dict[str, object]:
     system_parts: list[str] = []
     contents: list[dict[str, object]] = []
@@ -137,11 +140,21 @@ def _prepare_google_payload(
 
     gen_config: dict[str, object] = {}
     effort = params.reasoning_effort if params is not None else None
+    temperature = (
+        params.temperature
+        if params is not None and params.temperature is not None
+        else default_temperature
+    )
+    max_tokens = (
+        params.max_tokens
+        if params is not None and params.max_tokens is not None
+        else default_max_tokens
+    )
+    if temperature is not None:
+        gen_config["temperature"] = temperature
+    if max_tokens is not None:
+        gen_config["maxOutputTokens"] = max_tokens
     if params is not None:
-        if params.temperature is not None:
-            gen_config["temperature"] = params.temperature
-        if params.max_tokens is not None:
-            gen_config["maxOutputTokens"] = params.max_tokens
         if params.top_p is not None:
             gen_config["topP"] = params.top_p
         if params.stop:
@@ -292,12 +305,16 @@ class GoogleGeminiChatProvider:
         model_id: str,
         api_key: str | None = None,
         *,
+        default_temperature: float | None = None,
+        default_max_tokens: int | None = None,
         timeout: float = _DEFAULT_TIMEOUT,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._base_url = normalize_base_url(base_url)
         self._model_id = clean_google_model_id(model_id)
         self._api_key = api_key.strip() if api_key else None
+        self._default_temperature = default_temperature
+        self._default_max_tokens = default_max_tokens
         self._timeout = timeout
         self._transport = transport
         self._version: str | None = None
@@ -336,7 +353,13 @@ class GoogleGeminiChatProvider:
         if not self._model_id:
             raise ChatProviderError("not_configured", "Chat provider model_id is required")
 
-        payload = _prepare_google_payload(messages, self._model_id, params)
+        payload = _prepare_google_payload(
+            messages,
+            self._model_id,
+            params,
+            default_temperature=self._default_temperature,
+            default_max_tokens=self._default_max_tokens,
+        )
         url = f"{self._base_url}/models/{self._model_id}:streamGenerateContent"
         headers = self._headers(accept="text/event-stream")
         headers["Content-Type"] = "application/json"

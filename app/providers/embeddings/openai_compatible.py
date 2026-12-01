@@ -28,8 +28,8 @@ from app.providers.embeddings.base import (
     l2_normalize,
 )
 
-_DEFAULT_BATCH_SIZE = 32
-_DEFAULT_TIMEOUT = 60.0
+_DEFAULT_BATCH_SIZE = 8
+_DEFAULT_TIMEOUT = 300.0
 _TEST_TIMEOUT_CAP = 15.0
 
 

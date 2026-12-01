@@ -25,11 +25,17 @@ from app.core.settings_registry import (
 def test_registry_covers_expected_keys() -> None:
     expected = {
         "theme",
+        "default_chat_mode",
+        "show_telemetry_footer",
         "top_k",
+        "retrieval_candidates",
+        "parent_chunk_expansion",
         "chat_provider",
         "chat_base_url",
         "chat_model_id",
         "chat_api_key",
+        "chat_temperature",
+        "chat_max_output_tokens",
         "prompt_context_budget",
         "auto_compact_threshold_pct",
         "embedding_provider",
@@ -39,6 +45,8 @@ def test_registry_covers_expected_keys() -> None:
         "embedding_dim",
         "embedding_prefix_query",
         "embedding_prefix_passage",
+        "embedding_batch_size",
+        "embedding_timeout_s",
         "search_provider",
         "searxng_url",
         "chunk_target_tokens",
@@ -49,7 +57,15 @@ def test_registry_covers_expected_keys() -> None:
 
 def test_registry_defaults() -> None:
     assert SETTING_SPECS["theme"].default == "light"
+    assert SETTING_SPECS["default_chat_mode"].default == "assisted"
+    assert SETTING_SPECS["show_telemetry_footer"].default is True
     assert SETTING_SPECS["top_k"].default == 5
+    assert SETTING_SPECS["retrieval_candidates"].default == 12
+    assert SETTING_SPECS["parent_chunk_expansion"].default is True
+    assert SETTING_SPECS["chat_temperature"].default == 0.4
+    assert SETTING_SPECS["chat_max_output_tokens"].default == 4096
+    assert SETTING_SPECS["embedding_batch_size"].default == 8
+    assert SETTING_SPECS["embedding_timeout_s"].default == 300
     assert SETTING_SPECS["chunk_target_tokens"].default == 400
     assert SETTING_SPECS["chunk_overlap_tokens"].default == 60
     assert SETTING_SPECS["chat_provider"].default == "openai_compatible"
@@ -77,9 +93,19 @@ def test_admin_default_only_keys_are_the_chunk_keys() -> None:
 
 
 def test_keys_in_section_orders() -> None:
-    assert keys_in_section("ui") == ["theme", "top_k"]
-    assert keys_in_section("ingestion") == ["chunk_target_tokens", "chunk_overlap_tokens"]
+    assert keys_in_section("ui") == ["theme", "default_chat_mode", "show_telemetry_footer"]
+    assert keys_in_section("ingestion") == [
+        "chunk_target_tokens",
+        "chunk_overlap_tokens",
+        "top_k",
+        "retrieval_candidates",
+        "parent_chunk_expansion",
+    ]
     assert "chat_api_key" in keys_in_section("chat")
+    assert "chat_temperature" in keys_in_section("chat")
+    assert "chat_max_output_tokens" in keys_in_section("chat")
+    assert "embedding_batch_size" in keys_in_section("embeddings")
+    assert "embedding_timeout_s" in keys_in_section("embeddings")
 
 
 def test_every_spec_is_a_frozen_setting_spec() -> None:
@@ -121,6 +147,25 @@ def test_validate_int_respects_bounds() -> None:
 def test_validate_str_rejects_non_string() -> None:
     with pytest.raises(SettingValidationError):
         validate_value(SETTING_SPECS["chat_base_url"], 123)
+
+
+def test_validate_float_accepts_bounds_and_rejects_bool_or_nan() -> None:
+    spec = SETTING_SPECS["chat_temperature"]
+    assert validate_value(spec, 0) == 0.0
+    assert validate_value(spec, 0.7) == 0.7
+    assert validate_value(spec, 2.0) == 2.0
+    for bad in (True, False, -0.1, 2.1, float("nan"), float("inf"), "0.4"):
+        with pytest.raises(SettingValidationError):
+            validate_value(spec, bad)
+
+
+def test_validate_bool_accepts_only_bool() -> None:
+    spec = SETTING_SPECS["parent_chunk_expansion"]
+    assert validate_value(spec, True) is True
+    assert validate_value(spec, False) is False
+    for bad in (0, 1, "true", "false", None):
+        with pytest.raises(SettingValidationError):
+            validate_value(spec, bad)
 
 
 # -- validate_payload ------------------------------------------------------------

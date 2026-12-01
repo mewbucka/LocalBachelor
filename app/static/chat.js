@@ -283,7 +283,11 @@
     var activeCompactedUpToId = root.dataset.compactedUpTo
       ? Number(root.dataset.compactedUpTo)
       : null;
-    var activeMode = "sources_only";
+    var activeMode =
+      root.dataset.defaultMode === "sources_only" || root.dataset.defaultMode === "assisted"
+        ? root.dataset.defaultMode
+        : "assisted";
+    var showTelemetryFooter = root.dataset.showTelemetry !== "false";
     var isStreaming = false;
     var isCompacting = false;
 
@@ -613,6 +617,11 @@
 
     function renderTelemetryFooter(el, telemetry) {
       if (!el) return;
+      if (!showTelemetryFooter) {
+        el.textContent = "";
+        el.hidden = true;
+        return;
+      }
       var text = formatTelemetryText(telemetry);
       if (!text) {
         el.textContent = "";

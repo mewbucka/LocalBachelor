@@ -225,11 +225,17 @@ def test_get_settings_returns_every_registered_key(client):
     # A fresh user has no stored values: every key resolves to the code default.
     assert set(data) == {
         "theme",
+        "default_chat_mode",
+        "show_telemetry_footer",
         "top_k",
+        "retrieval_candidates",
+        "parent_chunk_expansion",
         "chat_provider",
         "chat_base_url",
         "chat_model_id",
         "chat_api_key",
+        "chat_temperature",
+        "chat_max_output_tokens",
         "prompt_context_budget",
         "auto_compact_threshold_pct",
         "embedding_provider",
@@ -239,15 +245,25 @@ def test_get_settings_returns_every_registered_key(client):
         "embedding_dim",
         "embedding_prefix_query",
         "embedding_prefix_passage",
+        "embedding_batch_size",
+        "embedding_timeout_s",
         "search_provider",
         "searxng_url",
         "chunk_target_tokens",
         "chunk_overlap_tokens",
     }
     assert data["theme"] == {"value": "light", "source": "code_default"}
+    assert data["default_chat_mode"] == {"value": "assisted", "source": "code_default"}
+    assert data["show_telemetry_footer"] == {"value": True, "source": "code_default"}
     assert data["chat_provider"] == {"value": "openai_compatible", "source": "code_default"}
+    assert data["chat_temperature"] == {"value": 0.4, "source": "code_default"}
+    assert data["chat_max_output_tokens"] == {"value": 4096, "source": "code_default"}
     assert data["embedding_provider"] == {"value": "openai_compatible", "source": "code_default"}
+    assert data["embedding_batch_size"] == {"value": 8, "source": "code_default"}
+    assert data["embedding_timeout_s"] == {"value": 300, "source": "code_default"}
     assert data["top_k"] == {"value": 5, "source": "code_default"}
+    assert data["retrieval_candidates"] == {"value": 12, "source": "code_default"}
+    assert data["parent_chunk_expansion"] == {"value": True, "source": "code_default"}
     # an unset secret reads as null (never a leaked or masked value)
     assert data["chat_api_key"] == {"value": None, "source": "code_default"}
 
@@ -415,9 +431,23 @@ def test_settings_page_signed_in_renders_sections(page_client):
     assert response.status_code == 200
     html = response.text
     assert 'class="lb-settings"' in html
-    for title in ("Chat", "Embeddings", "Search", "Ingestion", "Interface"):
+    for title in (
+        "Chat",
+        "Embedding model",
+        "Search",
+        "Document Processing &amp; Retrieval",
+        "Interface",
+    ):
         assert title in html
     assert "Retrieved passages (top-k)" in html
+    assert "Temperature" in html
+    assert "Max output tokens" in html
+    assert "Embedding batch size" in html
+    assert "Embedding timeout (seconds)" in html
+    assert "Retrieval candidates" in html
+    assert "Parent chunk expansion" in html
+    assert "Default chat mode" in html
+    assert "Show speed telemetry" in html
     assert "API key" in html
     # a fresh user resolves every key to the code default -> the "Default" badge
     assert "Default" in html
@@ -436,9 +466,23 @@ def test_settings_page_renders_in_uk(page_client):
     response = page_client.get("/settings")
     assert response.status_code == 200
     html = response.text
-    for title in ("Чат", "Embedding-модель", "Пошук", "Обробка документів", "Інтерфейс"):
+    for title in (
+        "Чат",
+        "Embedding-модель",
+        "Пошук",
+        "Обробка документів та пошук",
+        "Інтерфейс",
+    ):
         assert title in html
     assert "Фрагментів у контексті (top-k)" in html
+    assert "Температура" in html
+    assert "Максимум токенів відповіді" in html
+    assert "Розмір пакета ембеддингів" in html
+    assert "Таймаут ембеддингів (секунди)" in html
+    assert "Кандидати пошуку" in html
+    assert "Розширення до батьківського чанка" in html
+    assert "Типовий режим чату" in html
+    assert "Показувати телеметрію швидкості" in html
     assert "Розмірність (dim)" in html
     assert "Розмір чанка (токени)" in html
     assert "Перекриття чанків (токени)" in html

@@ -81,7 +81,10 @@ logger = logging.getLogger(__name__)
 PROVENANCE_SCHEMA_VERSION = 1
 DEFAULT_CONTEXT_BUDGET = 65536
 DEFAULT_AUTO_COMPACT_THRESHOLD_PCT = 80
-DEFAULT_TEMPERATURE = 0.2
+DEFAULT_TEMPERATURE = 0.4
+DEFAULT_MAX_OUTPUT_TOKENS = 4096
+DEFAULT_CHAT_MODE = "assisted"
+DEFAULT_SHOW_TELEMETRY_FOOTER = True
 
 
 @dataclass(frozen=True)
@@ -175,6 +178,72 @@ def resolve_user_auto_compact_threshold(session: Session, owner_id: int) -> int:
         if isinstance(val, int) and not isinstance(val, bool)
         else DEFAULT_AUTO_COMPACT_THRESHOLD_PCT
     )
+
+
+def resolve_user_chat_temperature(session: Session, owner_id: int) -> float:
+    """Resolve effective ``chat_temperature`` (0.0..2.0) for ``owner_id``."""
+    user = session.get(User, owner_id)
+    own_repo = SettingsRepository(session, owner_id, actor=user)
+    admin_repo = SettingsRepository(session, None, actor=user)
+    spec = SETTING_SPECS["chat_temperature"]
+    val, _ = resolve_effective_value(
+        spec,
+        own_repo.get("chat_temperature"),
+        admin_repo.get("chat_temperature"),
+    )
+    return (
+        float(val)
+        if isinstance(val, int | float) and not isinstance(val, bool)
+        else DEFAULT_TEMPERATURE
+    )
+
+
+def resolve_user_chat_max_output_tokens(session: Session, owner_id: int) -> int:
+    """Resolve effective ``chat_max_output_tokens`` (256..65536) for ``owner_id``."""
+    user = session.get(User, owner_id)
+    own_repo = SettingsRepository(session, owner_id, actor=user)
+    admin_repo = SettingsRepository(session, None, actor=user)
+    spec = SETTING_SPECS["chat_max_output_tokens"]
+    val, _ = resolve_effective_value(
+        spec,
+        own_repo.get("chat_max_output_tokens"),
+        admin_repo.get("chat_max_output_tokens"),
+    )
+    return (
+        int(val)
+        if isinstance(val, int) and not isinstance(val, bool)
+        else DEFAULT_MAX_OUTPUT_TOKENS
+    )
+
+
+def resolve_user_default_chat_mode(session: Session, owner_id: int) -> str:
+    """Resolve effective ``default_chat_mode`` for ``owner_id``."""
+    user = session.get(User, owner_id)
+    own_repo = SettingsRepository(session, owner_id, actor=user)
+    admin_repo = SettingsRepository(session, None, actor=user)
+    spec = SETTING_SPECS["default_chat_mode"]
+    val, _ = resolve_effective_value(
+        spec,
+        own_repo.get("default_chat_mode"),
+        admin_repo.get("default_chat_mode"),
+    )
+    if isinstance(val, str) and val in ("assisted", "sources_only"):
+        return val
+    return DEFAULT_CHAT_MODE
+
+
+def resolve_user_show_telemetry_footer(session: Session, owner_id: int) -> bool:
+    """Resolve effective ``show_telemetry_footer`` for ``owner_id``."""
+    user = session.get(User, owner_id)
+    own_repo = SettingsRepository(session, owner_id, actor=user)
+    admin_repo = SettingsRepository(session, None, actor=user)
+    spec = SETTING_SPECS["show_telemetry_footer"]
+    val, _ = resolve_effective_value(
+        spec,
+        own_repo.get("show_telemetry_footer"),
+        admin_repo.get("show_telemetry_footer"),
+    )
+    return val if isinstance(val, bool) else DEFAULT_SHOW_TELEMETRY_FOOTER
 
 
 def resolve_user_chat_model_info(session: Session, owner_id: int) -> tuple[str, str]:
@@ -466,7 +535,7 @@ async def prepare_chat_turn(
     secrets: SecretsBox,
     conversation_id: int | None = None,
     include_notes: bool = False,
-    temperature: float | None = DEFAULT_TEMPERATURE,
+    temperature: float | None = None,
     max_tokens: int | None = None,
     reasoning_effort: ReasoningEffort = "auto",
     chat_provider: ChatProvider | None = None,
@@ -508,6 +577,16 @@ async def prepare_chat_turn(
     )
     budget = resolve_user_context_budget(session, owner_id)
     threshold_pct = resolve_user_auto_compact_threshold(session, owner_id)
+    resolved_temperature = (
+        temperature
+        if temperature is not None
+        else resolve_user_chat_temperature(session, owner_id)
+    )
+    resolved_max_tokens = (
+        max_tokens
+        if max_tokens is not None
+        else resolve_user_chat_max_output_tokens(session, owner_id)
+    )
     prompt_tpl = resolve_system_prompt(session, mode)
 
     # Persist the user message row now so conversation history is durable.
@@ -580,8 +659,8 @@ async def prepare_chat_turn(
     )
     index_versions = {c.source_id: c.index_version for c in fitted_chunks}
     params = ChatParams(
-        temperature=temperature,
-        max_tokens=max_tokens,
+        temperature=resolved_temperature,
+        max_tokens=resolved_max_tokens,
         reasoning_effort=reasoning_effort,
     )
 
@@ -597,7 +676,7 @@ async def prepare_chat_turn(
         sources_tokens=sources_tokens,
         notes_tokens=notes_tokens,
         messages_tokens=messages_tokens,
-        max_tokens=max_tokens,
+        max_tokens=resolved_max_tokens,
         auto_compact_threshold_pct=threshold_pct,
         can_compact=can_compact_messages(
             [*all_prior_messages, user_msg], compacted_up_to_id

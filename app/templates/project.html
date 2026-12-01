@@ -71,12 +71,15 @@
     <p class="lb-project-error lb-project-header-error" id="lb-project-action-error" role="alert" hidden></p>
   </div>
 
+  {% set _default_mode = default_chat_mode|default("assisted") %}
   <section class="lb-chat-section"
            id="lb-chat-workspace"
            data-project-id="{{ project.id }}"
            data-conversation-id="{{ active_conversation_id or '' }}"
            data-compacted-up-to="{{ active_conversation_compacted_up_to or '' }}"
-           data-supports-reasoning="{{ 'true' if chat_supports_reasoning else 'false' }}">
+           data-supports-reasoning="{{ 'true' if chat_supports_reasoning else 'false' }}"
+           data-default-mode="{{ _default_mode }}"
+           data-show-telemetry="{{ 'true' if show_telemetry_footer|default(true) else 'false' }}">
     <div class="lb-chat-scroll" id="lb-chat-scroll">
       <div class="lb-chat-scroll-inner">
         <div class="lb-chat-empty" id="lb-chat-empty"{% if initial_messages %} hidden{% endif %}>
@@ -94,11 +97,11 @@
             <button type="button"
                     class="lb-toggle-btn lb-mode-btn"
                     data-mode="sources_only"
-                    aria-pressed="true">{{ _("chat.mode.sources_only") }}</button>
+                    aria-pressed="{{ 'true' if _default_mode == 'sources_only' else 'false' }}">{{ _("chat.mode.sources_only") }}</button>
             <button type="button"
                     class="lb-toggle-btn lb-mode-btn"
                     data-mode="assisted"
-                    aria-pressed="false">{{ _("chat.mode.assisted") }}</button>
+                    aria-pressed="{{ 'true' if _default_mode == 'assisted' else 'false' }}">{{ _("chat.mode.assisted") }}</button>
           </div>
           <label class="lb-notes-toggle" for="lb-chat-include-notes">
             <input type="checkbox" id="lb-chat-include-notes">

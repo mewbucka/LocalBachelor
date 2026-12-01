@@ -20,7 +20,6 @@ from app.repositories.conversations import ConversationRepository
 from app.repositories.messages import MessageRepository, decode_json_field
 from app.repositories.projects import ProjectRepository
 from app.services.chat import (
-    DEFAULT_TEMPERATURE,
     estimate_conversation_context_usage,
     format_sse_event,
     prepare_chat_turn,
@@ -60,8 +59,8 @@ class ChatRequestPayload(BaseModel):
     message: str
     mode: str = "sources_only"
     include_notes: bool = False
-    temperature: float | None = Field(default=DEFAULT_TEMPERATURE, ge=0.0, le=2.0)
-    max_tokens: int | None = Field(default=None, ge=1, le=32768)
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    max_tokens: int | None = Field(default=None, ge=1, le=65536)
     reasoning_effort: ReasoningEffort = "auto"
 
 
