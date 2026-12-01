@@ -190,7 +190,7 @@ Tasks marked (post-MVP) may land after.
 
 ## Phase 5 — Grounded chat, citations, provenance
 
-- [ ] 5.1 English system prompt template with protected placeholders and
+- [x] 5.1 English system prompt template with protected placeholders and
       grounding rules (cite [S<n>]; state absence; no paramemory; mirror
       requested structure; reply in user's language).
 - [ ] 5.2 Chat pipeline: retrieve → budget (chat tokenizer) → compose →
