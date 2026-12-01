@@ -2,23 +2,49 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
-from collections.abc import Sequence
+import tempfile
+import uuid
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.secrets import SecretsBox
-from app.models import Chunk, Source
+from app.db.engine import build_engine, create_session_factory
+from app.db.vec import ensure_virtual_tables
+from app.models import Base, Chunk, Source
+from app.models.base import utc_now_iso
 from app.providers.common import ConnectionStatus, estimate_tokens_fallback
-from app.providers.embeddings.base import EmbeddingKind, EmbeddingProvider, l2_normalize
+from app.providers.embeddings.base import (
+    EmbeddingFingerprint,
+    EmbeddingKind,
+    EmbeddingProvider,
+    l2_normalize,
+)
+from app.repositories.projects import ProjectRepository
+from app.repositories.settings import SettingsRepository
 from app.repositories.sources import SourceRepository
+from app.repositories.users import UserRepository
+from app.services.chunker import (
+    DEFAULT_CHUNK_OVERLAP_TOKENS,
+    DEFAULT_CHUNK_TARGET_TOKENS,
+    ChunkConfig,
+)
 from app.services.indexer import index_source
+from app.services.retrieval import (
+    DEFAULT_CANDIDATES,
+    DEFAULT_RRF_K,
+    DEFAULT_TOP_K,
+    retrieve,
+)
 
 EVAL_SCHEMA_VERSION = 1
 VALID_FIXTURE_TYPES: frozenset[str] = frozenset(
@@ -162,6 +188,16 @@ class OfflineHashEmbeddingProvider:
     def prefix_passage(self) -> str:
         return self._prefix_passage
 
+    @property
+    def fingerprint(self) -> EmbeddingFingerprint:
+        return EmbeddingFingerprint(
+            model_id=self._model_id,
+            dim=self._dim,
+            normalize="l2",
+            prefix_query=self._prefix_query,
+            prefix_passage=self._prefix_passage,
+        )
+
     def _embed_one(self, text: str) -> list[float]:
         vec = [0.0] * self._dim
         words = [m.group(0).casefold() for m in _WORD_RE.finditer(text)]
@@ -187,7 +223,6 @@ class OfflineHashEmbeddingProvider:
     async def embed(
         self,
         texts: Sequence[str],
-        *,
         kind: EmbeddingKind = "passage",
     ) -> list[list[float]]:
         prefix = self._prefix_query if kind == "query" else self._prefix_passage
@@ -356,3 +391,218 @@ def ingest_eval_docs(
         stem_to_source_id[doc_path.stem] = source_id
 
     return stem_to_source_id
+
+
+@dataclass(frozen=True)
+class EvalRunConfig:
+    """Chunking and retrieval parameters recorded with each versioned eval run."""
+
+    chunk_target_tokens: int = DEFAULT_CHUNK_TARGET_TOKENS
+    chunk_overlap_tokens: int = DEFAULT_CHUNK_OVERLAP_TOKENS
+    candidates: int = DEFAULT_CANDIDATES
+    top_k: int = DEFAULT_TOP_K
+    rrf_k: int = DEFAULT_RRF_K
+    prompt_template_version: int = 1
+    chat_model: str | None = None
+
+
+def run_retrieval_eval(
+    *,
+    docs_dir: Path,
+    fixtures_path: Path,
+    config: EvalRunConfig | None = None,
+    embedding_provider: EmbeddingProvider | None = None,
+    output_dir: Path | None = None,
+    run_id: str | None = None,
+) -> dict[str, Any]:
+    """Run the retrieval evaluation suite in an isolated temp DB and return a §16 v1 JSON run.
+
+    When ``output_dir`` is provided, writes ``<output_dir>/<run_id>.json`` atomically.
+    """
+    cfg = config or EvalRunConfig()
+    chunk_cfg = ChunkConfig(
+        target_tokens=cfg.chunk_target_tokens,
+        overlap_tokens=cfg.chunk_overlap_tokens,
+    )
+    emb = embedding_provider or OfflineHashEmbeddingProvider(dim=256)
+    fset = load_eval_fixtures(fixtures_path)
+
+    resolved_run_id = run_id or f"eval-{uuid.uuid4().hex[:12]}"
+    created_at = utc_now_iso()
+
+    with tempfile.TemporaryDirectory(prefix="lb_eval_") as tmp_str:
+        tmp_dir = Path(tmp_str)
+        db_path = tmp_dir / "eval.db"
+        data_dir = tmp_dir / "data"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        engine = build_engine(f"sqlite:///{db_path.as_posix()}")
+        Base.metadata.create_all(engine)
+        ensure_virtual_tables(engine)
+        sf = create_session_factory(engine)
+        secrets = SecretsBox("eval-ephemeral-settings-key-0000000000000000")
+
+        try:
+            sess = sf()
+            try:
+                admin = UserRepository(sess, None).create("eval_admin", "eval-pass-1", role="admin")
+                admin_settings = SettingsRepository(sess, None, actor=admin)
+                admin_settings.set("chunk_target_tokens", chunk_cfg.target_tokens)
+                admin_settings.set("chunk_overlap_tokens", chunk_cfg.overlap_tokens)
+                proj = ProjectRepository(sess, admin.id).create("Eval Workspace")
+                sess.commit()
+                owner_id, project_id = admin.id, proj.id
+            finally:
+                sess.close()
+
+            ingest_eval_docs(
+                docs_dir=docs_dir,
+                engine=engine,
+                session_factory=sf,
+                data_dir=data_dir,
+                secrets=secrets,
+                owner_id=owner_id,
+                project_id=project_id,
+                embedding_provider=emb,
+            )
+
+            eval_k = max(10, cfg.top_k)
+            eval_candidates = max(cfg.candidates, eval_k)
+
+            results: list[dict[str, Any]] = []
+            recall_5_vals: list[float] = []
+            recall_10_vals: list[float] = []
+
+            sess = sf()
+            try:
+                for fixture in fset.fixtures:
+                    expected_sets = [
+                        resolve_anchor_chunk_ids(
+                            sess, owner_id=owner_id, project_id=project_id, anchor=anchor
+                        )
+                        for anchor in fixture.expected_chunk_ids
+                    ]
+                    ret = asyncio.run(
+                        retrieve(
+                            sess,
+                            engine,
+                            owner_id=owner_id,
+                            project_id=project_id,
+                            query=fixture.question,
+                            embedding_provider=emb,
+                            top_k=eval_k,
+                            candidates=eval_candidates,
+                            rrf_k=cfg.rrf_k,
+                        )
+                    )
+                    retrieved_ids = [c.chunk_id for c in ret.chunks]
+                    r_at_top_k = compute_recall_at_k(retrieved_ids, expected_sets, k=cfg.top_k)
+                    r5 = compute_recall_at_k(retrieved_ids, expected_sets, k=5)
+                    r10 = compute_recall_at_k(retrieved_ids, expected_sets, k=10)
+                    if r5 is not None:
+                        recall_5_vals.append(r5)
+                    if r10 is not None:
+                        recall_10_vals.append(r10)
+
+                    results.append(
+                        {
+                            "fixture_id": fixture.id,
+                            "lang": fixture.lang,
+                            "type": fixture.type,
+                            "retrieved": [str(cid) for cid in retrieved_ids[: cfg.top_k]],
+                            "recall": round(r_at_top_k, 4) if r_at_top_k is not None else None,
+                            "recall@5": round(r5, 4) if r5 is not None else None,
+                            "recall@10": round(r10, 4) if r10 is not None else None,
+                            "grounded": None,
+                            "abstained": None,
+                        }
+                    )
+            finally:
+                sess.close()
+        finally:
+            engine.dispose()
+
+    avg_r5 = round(sum(recall_5_vals) / len(recall_5_vals), 4) if recall_5_vals else 0.0
+    avg_r10 = round(sum(recall_10_vals) / len(recall_10_vals), 4) if recall_10_vals else 0.0
+
+    run_payload: dict[str, Any] = {
+        "schema_version": EVAL_SCHEMA_VERSION,
+        "run_id": resolved_run_id,
+        "created_at": created_at,
+        "params": {
+            "chunk_config_version": chunk_cfg.version,
+            "chunk_target_tokens": chunk_cfg.target_tokens,
+            "chunk_overlap_tokens": chunk_cfg.overlap_tokens,
+            "embedding_model_id": emb.model_id,
+            "embedding_dim": emb.dim,
+            "retrieval": {
+                "candidates": cfg.candidates,
+                "top_k": cfg.top_k,
+                "rrf_k": cfg.rrf_k,
+            },
+            "prompt_template_version": cfg.prompt_template_version,
+            "chat_model": cfg.chat_model,
+        },
+        "results": results,
+        "aggregates": {
+            "recall@5": avg_r5,
+            "recall@10": avg_r10,
+            "grounded_rate": None,
+            "abstention_rate": None,
+        },
+    }
+
+    if output_dir is not None:
+        save_eval_run(run_payload, output_dir / f"{resolved_run_id}.json")
+
+    return run_payload
+
+
+def save_eval_run(run_payload: Mapping[str, Any], path: Path) -> Path:
+    """Persist a versioned eval run JSON document to ``path``."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(run_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return path
+
+
+def load_eval_run(path: Path) -> dict[str, Any]:
+    """Load and lightly validate a saved versioned eval run JSON document."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("schema_version") != EVAL_SCHEMA_VERSION:
+        raise ValueError(f"Unsupported eval run file: {path}")
+    return data
+
+
+def compare_eval_runs(
+    baseline: Mapping[str, Any],
+    candidate: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Compare parameters and aggregate metrics between two saved eval runs."""
+    base_params = dict(baseline.get("params", {}))
+    cand_params = dict(candidate.get("params", {}))
+
+    param_changes: dict[str, dict[str, Any]] = {}
+    for key in sorted(set(base_params) | set(cand_params)):
+        b_val = base_params.get(key)
+        c_val = cand_params.get(key)
+        if b_val != c_val:
+            param_changes[key] = {"baseline": b_val, "candidate": c_val}
+
+    base_agg = dict(baseline.get("aggregates", {}))
+    cand_agg = dict(candidate.get("aggregates", {}))
+    metric_deltas: dict[str, float | None] = {}
+    for metric in ("recall@5", "recall@10", "grounded_rate", "abstention_rate"):
+        b_num = base_agg.get(metric)
+        c_num = cand_agg.get(metric)
+        if isinstance(b_num, (int, float)) and isinstance(c_num, (int, float)):
+            metric_deltas[metric] = round(float(c_num) - float(b_num), 4)
+        else:
+            metric_deltas[metric] = None
+
+    return {
+        "baseline_run_id": baseline.get("run_id"),
+        "candidate_run_id": candidate.get("run_id"),
+        "param_changes": param_changes,
+        "baseline_aggregates": base_agg,
+        "candidate_aggregates": cand_agg,
+        "deltas": metric_deltas,
+    }

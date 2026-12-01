@@ -183,7 +183,7 @@ Tasks marked (post-MVP) may land after.
 - [x] 4.2 Retrieval debug API: scores + fusion trace.
 - [x] 4.3 Eval fixtures UA+EN (exact names, paraphrase, multi-source,
       unanswerable) + recall@5/10 assertions.
-- [ ] 4.4 Eval runner: versioned JSON runs for chunking/retrieval
+- [x] 4.4 Eval runner: versioned JSON runs for chunking/retrieval
       comparison.
 - [ ] 4.5 Reranker interface stub.
 - [ ] 4.6 Docs sync.

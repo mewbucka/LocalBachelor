@@ -13,6 +13,7 @@ venv/
 # LocalBachelor runtime (never commit secrets or data)
 config.yaml
 data_dir/
+evals/runs/
 
 # SQLite DB (WAL) — db_path lives inside data_dir by default
 *.db
