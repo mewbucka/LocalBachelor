@@ -206,7 +206,7 @@ Tasks marked (post-MVP) may land after.
       toggle.
 - [x] 5.6 System prompt editor (admin) with placeholder validation.
 - [x] 5.7 Grounding + abstention eval tiers wired into eval runner.
-- [ ] 5.8 Docs sync.
+- [x] 5.8 Docs sync.
 
 >>> MVP CHECKPOINT: validate vertical slice with own PDFs here. <<<
 

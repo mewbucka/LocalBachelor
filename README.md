@@ -355,6 +355,10 @@ runs matching `architecture.md` §16 (gitignored under `evals/runs/`):
 # Run retrieval evaluation with offline deterministic hash embeddings
 .venv/bin/python scripts/run_evals.py --output-dir evals/runs --run-id baseline
 
+# Run all 3 tiers (retrieval + grounding + abstention in sources_only mode)
+.venv/bin/python scripts/run_evals.py --output-dir evals/runs --run-id full-mvp \
+    --chat-base-url http://127.0.0.1:8080/v1 --chat-model Qwen3.8-27B-Q4_0.gguf
+
 # Benchmark alternate chunking / RRF parameters and compare runs
 .venv/bin/python scripts/run_evals.py --chunk-target 250 --chunk-overlap 40 --rrf-k 30 --run-id exp1
 .venv/bin/python scripts/run_evals.py --compare evals/runs/baseline.json evals/runs/exp1.json
@@ -362,18 +366,30 @@ runs matching `architecture.md` §16 (gitignored under `evals/runs/`):
 
 ## Status
 
-Phases 0, 1, 2 (MVP scope), 3 (sources & ingestion), and 4 (retrieval &
-retrieval eval) are complete:
-- Phase 4 delivers hybrid retrieval combining FTS5 BM25 (`unicode61`) +
-  `SQLiteVecStore` cosine KNN via RRF (`k = 60`), strict owner/project and
-  `sources.active_index_version = chunks.index_version` filtering, parent
-  chunk expansion with parent deduplication, settings-driven `top_k`, the
-  owner-scoped `POST /api/retrieval` debug trace endpoint, UA+EN eval
-  fixtures with `recall@5`/`recall@10` assertions, the versioned JSON eval
-  runner & comparison CLI (`scripts/run_evals.py`), and the pluggable
-  `Reranker` protocol with v1 `IdentityReranker` stub.
+**MVP Checkpoint reached — Phases 0–5 are complete:**
+- **Phase 4 (Retrieval & retrieval eval):** hybrid retrieval combining FTS5
+  BM25 (`unicode61`) + `SQLiteVecStore` cosine KNN via RRF (`k = 60`),
+  strict owner/project and `sources.active_index_version = chunks.index_version`
+  filtering, parent chunk expansion with deduplication, settings-driven
+  `top_k`, `POST /api/retrieval` debug trace, UA+EN eval fixtures with
+  `recall@5`/`recall@10`, versioned JSON eval runner (`scripts/run_evals.py`),
+  and the pluggable `Reranker` protocol (`IdentityReranker` v1 stub).
+- **Phase 5 (Grounded chat, citations, provenance):** English system prompt
+  templates with protected placeholders (`{{sources}}`, `{{notes}}`) for
+  both `sources_only` (strict grounding) and `assisted` (flexible chat +
+  sources, works with 0 sources or no embeddings), migration `0004`
+  (`conversations`, `messages`, `notes`) with tenant-scoped repositories and
+  all 9 A≠B negative isolation suites, chat-tokenizer context budget
+  truncation (`prompt_context_budget`, default 6000 tokens), SSE chat
+  streaming (`token` → `citations` → `done` | `error`) with stream-then-validate
+  citation validation and versioned `provenance_schema_version: 1` persisted
+  only after validation, Ink/Чорнило streaming Chat UI with clickable
+  `[S<n>]` pills jumping to highlighted chunk spans in the document viewer,
+  Notes CRUD + Save Answer (preserving citations) + live `/notes` tab +
+  request-scoped "Notes as context" toggle, admin-only System Prompt Editor
+  (`/admin` & `/api/admin/prompts`), and Tier 2/3 grounding + abstention evals
+  wired into the eval runner.
 
 See `roadmap.md` for the full task list and `architecture.md` for all
-normative contracts. Phase 5 (grounded chat, citations, provenance) is next;
-post-MVP provider adapters (tasks 2.8–2.11) remain deferred until after the
-MVP checkpoint.
+normative contracts. Phase 6 (web discovery) is next; post-MVP provider
+adapters (tasks 2.8–2.11) remain deferred until after MVP validation.

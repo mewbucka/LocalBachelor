@@ -23,8 +23,8 @@ Docs-sync tasks at the end of each phase keep this file consistent.
 | Chat | Generic OpenAI-compatible provider FIRST; OpenAI/Anthropic/Google/OpenRouter post-MVP; streaming mandatory |
 | Embeddings | OpenAI-compatible HTTP adapter FIRST (covers GGUF via `llama-server --embedding`); llama-cpp-python and sentence-transformers post-MVP; query/passage prefixes, L2-normalize, cosine |
 | Search | SearXNG + DuckDuckGo (keyless) FIRST; Serper/Brave/Tavily post-MVP |
-| Grounding | Answer only from retrieved sources; cite every claim; never from memory; state absence explicitly |
-| Modes | "sources only" / "+web" request-scoped flag |
+| Grounding | Strict `sources_only` answers only from retrieved sources (cite every claim, never from memory, state absence explicitly); `assisted` mode uses & cites sources when available while permitting general knowledge |
+| Modes | `sources_only` ("Sources only" / "Тільки джерела"), `assisted` ("Chat + sources" / "Чат + джерела"), and `web` (Phase 6) — request-scoped flag stored per message |
 | Prompt | RAG system prompt template is English; reply in the user's message language |
 | Deployment | systemd now; Docker Compose Phase 9 (non-breaking) |
 | i18n | en/uk catalogs, per-user preference, header switcher |
@@ -32,9 +32,9 @@ Docs-sync tasks at the end of each phase keep this file consistent.
 ## 2. Layout
 
 Repository layout. Phases 0, 1, 2 (MVP scope: tasks 2.1–2.7), 3
-(tasks 3.1–3.9), and 4 (tasks 4.1–4.6) are complete: entries with a
-Phase 0–4 task number exist now; entries for later phases appear as
-their roadmap tasks land.
+(tasks 3.1–3.9), 4 (tasks 4.1–4.6), and 5 (tasks 5.1–5.8, **MVP
+Checkpoint**) are complete: entries with a Phase 0–5 task number exist
+now; entries for later phases appear as their roadmap tasks land.
 
 ```
 LocalBachelor/
@@ -46,7 +46,7 @@ LocalBachelor/
 ├── .gitattributes             # (0.5) *.sh forced to LF so check.sh runs on every platform
 ├── config.example.yaml        # (0.2) secret_key, settings_key, db_path, data_dir, host, port
 ├── config.yaml                # gitignored; ONLY bootstrap secrets + host/port
-├── alembic/                   # (1.1/1.4/3.1) migrations: 0001 users, 0002 settings, 0003 phase3+fts5+vec0
+├── alembic/                   # (1.1/1.4/3.1/5.2) migrations: 0001 users, 0002 settings, 0003 phase3+fts5+vec0, 0004 chat+notes
 ├── evals/                     # (0.2) 2 sample docs (UA+EN) + QA fixtures; run files (4.4)
 │   ├── docs/
 │   └── fixtures/
@@ -80,7 +80,8 @@ LocalBachelor/
 │   │   ├── engine.py          # (0.3/3.1) engine (WAL, busy_timeout, foreign_keys, sqlite-vec) + session factory
 │   │   ├── vec.py             # (3.1) sqlite-vec loader (fail-fast) + chunks_fts / chunks_vec* DDL
 │   │   └── session.py         # (1.1) per-request DB session scope (get_db)
-│   ├── models/                # (1.1) users; (1.4) settings; (3.1) projects, sources, chunks, index_builds, jobs
+│   ├── models/                # (1.1) users; (1.4) settings; (3.1) projects, sources, chunks, index_builds, jobs;
+│   │                          # (5.2) conversations, messages, notes
 │   ├── repositories/
 │   │   ├── base.py            # (1.7) TenantScopedRepository: owner_id required,
 │   │   │                      # class-level tenant column, _scoped() on every query
@@ -89,7 +90,10 @@ LocalBachelor/
 │   │   ├── projects.py        # (3.2) owner-scoped projects CRUD
 │   │   ├── jobs.py            # (3.5) owner-scoped jobs + atomic worker claim/complete/fail/reclaim
 │   │   ├── sources.py         # (3.6) owner-scoped sources + URL dedupe + FTS5/vec0 delete cleanup
-│   │   └── chunks.py          # (3.7/3.8) owner-scoped active-version chunk reads & counts
+│   │   ├── chunks.py          # (3.7/3.8) owner-scoped active-version chunk reads & counts
+│   │   ├── conversations.py   # (5.2) owner-scoped named conversations + auto-titling
+│   │   ├── messages.py        # (5.2) owner-scoped messages with mode, validated citations, provenance
+│   │   └── notes.py           # (5.2/5.5) owner-scoped notes CRUD + saved-answer link
 │   ├── services/
 │   │   ├── extractors/        # (3.3) TextParser (PDF/DOCX/MD/TXT/HTML trafilatura) + locked SSRF URL guard
 │   │   ├── chunker.py         # (3.4) recursive heading-aware chunker, parent links, chunk_config_version
@@ -97,7 +101,10 @@ LocalBachelor/
 │   │   ├── indexer.py         # (3.6) staged parse->chunk->embed (no DB tx during HTTP)->vec0+FTS5->swap
 │   │   ├── index_lifecycle.py # (3.8) retired/abandoned GC, startup stale-build reclaim, needs_reindex
 │   │   ├── retrieval.py       # (4.1/4.5) hybrid FTS5 BM25 + sqlite-vec KNN -> RRF (k=60), parent expand/dedupe, reranker
-│   │   └── evals.py           # (4.3/4.4) §16 fixture loader, anchor resolver, recall@5/10, versioned JSON runner
+│   │   ├── evals.py           # (4.3/4.4/5.7) §16 fixtures, recall@5/10, grounding/abstention tiers, versioned JSON runner
+│   │   ├── prompts.py         # (5.1/5.6) English system prompt templates (sources_only/assisted), protected placeholders
+│   │   ├── citations.py       # (5.2/5.3) prompt-time marker map, compound marker parsing, stream-then-validate
+│   │   └── chat.py            # (5.2/5.3) chat pipeline, context budget truncation, SSE stream, provenance v1
 │   ├── providers/
 │   │   ├── common.py          # (2.3) CHARS_PER_TOKEN_FALLBACK (2.0), ConnectionStatus, normalize_base_url
 │   │   ├── factory.py         # (2.6/4.5) construct providers (+ reranker) from resolved settings
@@ -113,17 +120,19 @@ LocalBachelor/
 │   │   ├── projects.py        # (3.2/3.7) /api/projects CRUD + /projects/{id} workspace page
 │   │   ├── sources.py         # (3.7) upload, URL add, list, delete, reindex, chunks list/detail APIs
 │   │   ├── retrieval.py       # (4.2) POST /api/retrieval debug endpoint (BM25, vector, RRF trace)
+│   │   ├── chat.py            # (5.2/5.3) POST /api/chat SSE + conversations/messages CRUD
+│   │   ├── notes.py           # (5.5) /api/notes CRUD (incl. save-answer) + live /notes page
 │   │   ├── jobs.py            # (3.5) GET /api/jobs, POST /api/jobs/{id}/cancel
 │   │   ├── users.py           # (1.3) PATCH /api/users/lang (owner-scoped)
 │   │   ├── lang.py            # (1.3) lb_lang cookie switcher
 │   │   ├── theme.py           # (1.4) lb_theme cookie switcher
 │   │   ├── settings.py        # (1.4/2.1/2.2/2.6) typed settings, Fernet secrets, defaults, Test + discovery
 │   │   ├── settings_page.py   # (2.1/2.2/2.6) editable settings UI, admin defaults tab, Test/Fetch models
-│   │   └── admin.py           # (1.5) create/deactivate users, reset passwords
+│   │   └── admin.py           # (1.5/5.6) admin user management + system prompt template editor API/UI
 │   ├── i18n/                  # (1.3) en/uk catalogs, _(), locale resolution
-│   ├── templates/             # (1.2) setup; (1.4) base/login/home; (1.5) admin;
-│   │                          # (2.1/2.6) settings; (3.2/3.7) project (Sources pane + viewer)
-│   └── static/                # (1.4/3.2/3.7) style.css (single CSS, theme variables)
+│   ├── templates/             # (1.2) setup; (1.4) base/login/home; (1.5/5.6) admin (+ prompt editor);
+│   │                          # (2.1/2.6) settings; (3.2/3.7/5.4/5.5) project (Chat + Sources + viewer); (5.5) notes
+│   └── static/                # (1.4/3.2/3.7/5.4/5.5) style.css (Ink tokens), (5.4/5.5) chat.js (SSE + Markdown)
 └── tests/                     # mirrors app/; the per-entity A≠B negative suites are
                                # mandatory (architecture §11)
     ├── conftest.py            # (1.1/3.1) config + temp-DB session fixtures (+ virtual tables)
@@ -165,7 +174,18 @@ LocalBachelor/
     ├── test_eval_fixtures.py         # (4.3) UA+EN fixtures schema, anchor resolution, recall@5/10
     ├── test_eval_runner.py           # (4.4) versioned JSON eval runs, param comparison, CLI
     ├── test_providers_reranker.py    # (4.5) Reranker protocol, IdentityReranker, retrieval wiring
-    └── test_isolation_convention.py  # (1.7/3.x) scoped base + owner_id + suite existence
+    ├── test_prompts.py               # (5.1) English templates (sources_only/assisted), placeholder validation
+    ├── test_schema_phase5.py         # (5.2) alembic 0004 upgrade/downgrade (conversations, messages, notes)
+    ├── test_repositories_conversations.py # (5.2) A≠B negative suite: conversations + auto-titling
+    ├── test_repositories_messages.py # (5.2) A≠B negative suite: messages
+    ├── test_chat_pipeline.py         # (5.2) context budget, SSE pipeline, assisted 0-source skip, provenance v1
+    ├── test_citations.py             # (5.3) stream-then-validate, compound markers, mode checks, post-validation DB write
+    ├── test_ui_chat.py               # (5.4) Ink Chat UI rendering, EN/UK mode labels, static chat.js
+    ├── test_repositories_notes.py    # (5.5) A≠B negative suite: notes
+    ├── test_api_notes.py             # (5.5) Notes CRUD, save-answer w/ citations, live /notes, notes-as-context
+    ├── test_api_admin_prompts.py     # (5.6) admin-only prompt editor API/UI, placeholder validation, reset
+    ├── test_eval_grounding_abstention.py # (5.7) Tier 2 grounding + Tier 3 abstention in sources_only mode
+    └── test_isolation_convention.py  # (1.7/3.x/5.x) scoped base + owner_id + all 9 A≠B suites
 ```
 
 Runtime data (gitignored): `data_dir/` holds the SQLite DB (WAL) and any
@@ -271,8 +291,10 @@ newer version takes over.
 See Job lifecycle (contract).
 
 ### conversations
-`id`, `owner_id`, `project_id`, `title`, `created_at`. **[derived]** —
-grouping model is an Open decision; kept minimal.
+`id`, `owner_id`, `project_id`, `title`, `created_at`. Named conversations
+per project (Open Decision #4, resolved in task 5.2); auto-titled from the
+first user message when created implicitly by `POST /api/chat`, with create,
+switch, rename, and delete support.
 
 ### messages
 | column | notes |
@@ -282,7 +304,7 @@ grouping model is an Open decision; kept minimal.
 | owner_id | NOT NULL |
 | role | `user` / `assistant` |
 | content | text |
-| mode | `sources_only` / `web` (stored per message; UI badge) |
+| mode | `sources_only` / `assisted` / `web` (stored per message; UI badge) |
 | citations | nullable JSON: **validated** per-marker state (see Citation contract) |
 | provenance | nullable JSON: versioned provenance, assistant messages only (see Provenance schema) |
 | created_at | |
@@ -440,9 +462,24 @@ serves, partial build GC'd, no half-swapped state.
 
 ## 8. Citation contract (contract)
 
+- **Chat modes (`sources_only` | `assisted` | `web`, §17 item 11):**
+  - `sources_only` (EN: "Sources only" / UK: "Тільки джерела"): strict
+    grounding contract — answer ONLY from retrieved sources, cite every claim
+    with `[S<n>]`, never use parametric memory, state absence explicitly with
+    zero citation markers when evidence is missing. Used by the grounding and
+    abstention eval tiers (§16).
+  - `assisted` (EN: "Chat + sources" / UK: "Чат + джерела"): flexible
+    research chat — retrieves and injects active project chunks when indexed
+    sources exist (citing claims drawn from them with `[S<n>]`), while
+    permitting general knowledge and gracefully skipping retrieval when the
+    project has 0 indexed sources or no configured embedding provider.
+  - `web` (reserved for Phase 6): enables `[W<n>]` web-fetched discovery
+    sources alongside `[S<n>]`.
 - **Markers:** `[S<n>]` = chunk from an indexed source; `[W<n>]` = chunk
   from a web-fetched (discovery) source. `[W<n>]` appears **only** in
-  `+web` mode.
+  `web` mode (flagged `invalid` in `sources_only` and `assisted`). Compound
+  groups such as `[S1, S2]` or `[S1; S2]` are unpacked and validated per
+  marker.
 - **Marker→chunk map built at prompt time.** Retrieved chunks are assigned
   `n` when the prompt is composed; the map (marker → chunk_id, source_id)
   is the request context the validator checks against.
@@ -453,17 +490,18 @@ serves, partial build GC'd, no half-swapped state.
      `n` exists in the request map; the referenced chunk was in the
      request context; mode permits the marker kind.
   3. A **final SSE event `citations`** delivers per-marker status:
-     `valid` / `invalid`.
+     `valid` / `invalid` (plus `valid_count`, `invalid_count`, `has_invalid`,
+     and unique valid `sources`).
 - **Persistence.** The message row + validated citation state are stored
   **only after** validation. Invalid markers are stored as flagged.
-- **UI.** Clickable `[n]` → source viewer span highlight; used-source
+- **UI.** Clickable `[S<n>]` → source viewer span highlight; used-source
   chips; per-message mode badge; invalid markers re-rendered in flagged
   (invalid) style.
-- **Grounding rules** (English system prompt template, admin-editable
-  with placeholder validation): answer only from retrieved sources; cite
-  every claim with markers; never from model memory; when the sources do
-  not contain the answer, state the absence explicitly; mirror the
-  requested answer structure; reply in the user's message language.
+- **Grounding rules** (English system prompt templates for `sources_only`
+  and `assisted`, admin-editable via `/admin` & `/api/admin/prompts` with
+  protected placeholder validation for `{{sources}}` and `{{notes}}` and
+  reset-to-default): mirror the requested answer structure; always reply in
+  the user's message language.
 - **Support scoring** (NLI / LLM-judge): v2 backlog, not in v1.
 
 SSE event types for chat: `token`, `citations` (final, before `done`),
@@ -483,7 +521,7 @@ handle all older versions.
   "chat_model": {"id": "...", "version": "..."},
   "generation_params": {"temperature": 0.2, "max_tokens": null},
   "prompt_template_version": 1,
-  "mode": "sources_only | web",
+  "mode": "sources_only | assisted | web",
   "retrieved": [
     {"chunk_id": "...", "source_id": "...", "index_version": 3,
      "score": 0.41, "rank": 1, "marker": "S1"}
@@ -574,14 +612,17 @@ Implementation notes (1.7):
   and imports cleanly. A new repository module is picked up automatically
   (the first two checks); a new entity's suite must be added to the dict
   when the entity lands.
-- A≠B suites landed: `users` (tests/test_repositories_users.py, 1.7),
-  `settings` (tests/test_repositories_settings.py, 1.7), `projects`
+- A≠B suites landed (all 9 MVP entities complete): `users`
+  (tests/test_repositories_users.py, 1.7), `settings`
+  (tests/test_repositories_settings.py, 1.7), `projects`
   (tests/test_repositories_projects.py, 3.2), `jobs`
   (tests/test_repositories_jobs.py + runtime owner re-check in
   tests/test_worker.py, 3.5), `sources`
   (tests/test_repositories_sources.py, 3.6), `chunks`
-  (tests/test_repositories_chunks.py, 3.8). Remaining entity: `notes` →
-  task 5.5.
+  (tests/test_repositories_chunks.py, 3.8), `conversations`
+  (tests/test_repositories_conversations.py, 5.2), `messages`
+  (tests/test_repositories_messages.py, 5.2), `notes`
+  (tests/test_repositories_notes.py, 5.5).
 
 ## 12. API contracts
 
@@ -602,15 +643,19 @@ HTMX calls pass the CSRF token.
 | `DELETE /api/sources/{id}` / `POST /api/sources/{id}/reindex` | delete / new index_version |
 | `GET /api/sources/{id}/chunks` | chunk list (page, offsets, status) |
 | `GET /api/sources/{id}/chunks/{cid}` | chunk detail for viewer highlight |
-| `POST /api/chat` | `{project_id, conversation_id?, message, mode}` → **SSE**: `token`, `citations` (final), `done`, `error` |
-| `POST /api/retrieval` | debug: scores + RRF fusion trace (active version only) |
-| `POST /api/discovery` | `{query}` → `list[SearchResult]` candidate cards |
-| `POST /api/discovery/add` | explicit per-card add → fetch+index job (never auto) |
-| `GET /api/notes` / `POST /api/notes` / `PATCH /api/notes/{id}` / `DELETE` | notes CRUD (owner-scoped) |
+| `POST /api/chat` | `{project_id, conversation_id?, message, mode, include_notes?}` → **SSE**: `token`, `citations` (final), `done`, `error` |
+| `GET /api/projects/{id}/conversations` / `POST` | list / create named conversations in caller's project |
+| `PATCH /api/conversations/{id}` / `DELETE` | rename / delete caller's conversation |
+| `GET /api/conversations/{id}/messages` | chronological messages with mode, validated citations, provenance |
+| `POST /api/retrieval` | debug: BM25 scores, vector scores, RRF fusion trace, active `index_version` |
+| `POST /api/discovery` | `{query}` → `list[SearchResult]` candidate cards (Phase 6) |
+| `POST /api/discovery/add` | explicit per-card add → fetch+index job (never auto; Phase 6) |
+| `GET /api/notes` / `POST /api/notes` / `PATCH /api/notes/{id}` / `DELETE` | notes CRUD (owner-scoped; supports `message_id` save-answer preserving citations) |
 | `GET /api/settings` / `PUT /api/settings` / `DELETE /api/settings/{key}` | per-user settings (admin-default fallback), masked keys, personal override reset |
 | `GET /api/settings/defaults` / `PUT /api/settings/defaults` | admin only: shared admin-default settings for all registered keys |
 | `POST /api/settings/test/{kind}` | probe `chat` / `embeddings` / `search` via `test_connection()` (supports unsaved form overrides; never echoes keys) |
 | `GET /api/admin/users` / `POST /api/admin/users` / `PATCH` | admin only: create, deactivate, reset password |
+| `GET /api/admin/prompts` / `PUT /api/admin/prompts/{mode}` / `POST .../reset` | admin only: view/edit/reset English system prompt templates with protected placeholder validation |
 | `GET /api/jobs` / `POST /api/jobs/{id}/cancel` | own jobs |
 | `GET /api/messages/{id}/export.md` / `GET /api/projects/{id}/export.bib` | export (Phase 7) |
 
@@ -989,3 +1034,19 @@ Target-server environment probe (second target) — RESOLVED
       default when `app.state.schema_status` is absent is `MISSING`
       (degraded), never `OK`; pinned by
       `tests/test_main.py::test_guard_fails_closed_when_preflight_absent`.
+11. **Two chat modes (`assisted` alongside `sources_only` and `web`)** —
+    RESOLVED (Phase 5, tasks 5.1–5.4). Added `assisted` mode
+    (`sources_only | assisted | web`):
+    - `sources_only` (UK: `Тільки джерела` / EN: `Sources only`) preserves
+      the strict §8 grounding contract (answer ONLY from retrieved chunks,
+      cite every claim with `[S<n>]`, never use parametric memory, state
+      absence explicitly with zero markers) and powers the grounding and
+      abstention eval tiers (§16).
+    - `assisted` (UK: `Чат + джерела` / EN: `Chat + sources`) provides
+      flexible research chat: retrieves and cites active project chunks with
+      `[S<n>]` when indexed sources exist, permits general knowledge, and
+      gracefully skips retrieval when the project has 0 indexed sources or
+      no configured embedding provider.
+    - Stored per message (`messages.mode`), recorded in `provenance.mode`,
+      shown as a per-message UI badge, and switchable directly in the chat
+      composer. **Status:** RESOLVED (Phase 5).
