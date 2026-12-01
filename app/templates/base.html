@@ -239,10 +239,12 @@
           {% endif %}
 
           <div class="lb-sidebar-divider" aria-hidden="true"></div>
-          <div class="lb-nav-item lb-nav-disabled">
-            <span>{{ _('nav.label.notes') }}</span>
-            <span class="lb-nav-soon">{{ _('nav.label.coming_soon') }}</span>
-          </div>
+          {% if request.state.session_user_id %}
+          <a class="lb-nav-item lb-nav-link{% if request.url.path == '/notes' %} lb-nav-active{% endif %}"
+             href="/notes">{{ _('nav.label.notes') }}</a>
+          {% else %}
+          <span class="lb-nav-item lb-nav-disabled">{{ _('nav.label.notes') }}</span>
+          {% endif %}
         </div>
 
         {% if request.state.session_user_id or is_admin|default(false) %}

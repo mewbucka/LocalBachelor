@@ -202,7 +202,7 @@ Tasks marked (post-MVP) may land after.
 - [x] 5.4 Chat UI: streaming markdown; clickable [n] → viewer span
       highlight; used-source chips; per-message mode badge; mode toggle;
       invalid-citation styling.
-- [ ] 5.5 Notes: save answers with citations; Notes tab; notes-as-context
+- [x] 5.5 Notes: save answers with citations; Notes tab; notes-as-context
       toggle.
 - [ ] 5.6 System prompt editor (admin) with placeholder validation.
 - [ ] 5.7 Grounding + abstention eval tiers wired into eval runner.

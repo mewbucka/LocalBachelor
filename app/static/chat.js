@@ -339,13 +339,9 @@
         renderUsedSources(footer, msg.sources || []);
       }
 
-      // Hook for Task 5.5 ("Save answer" button) when registered on window.
-      if (
-        msg.role === "assistant" &&
-        !provisional &&
-        typeof window.lbDecorateAssistantMessage === "function"
-      ) {
-        window.lbDecorateAssistantMessage(article, actionsWrap, msg);
+      // Task 5.5: "Save answer" button on persisted assistant messages (preserves citations).
+      if (msg.role === "assistant" && !provisional && msg.id) {
+        attachSaveAnswerButton(actionsWrap, msg);
       }
 
       return {
@@ -355,6 +351,40 @@
         warnBadge: warnBadge,
         actionsWrap: actionsWrap
       };
+    }
+
+    function attachSaveAnswerButton(actionsWrap, msg) {
+      if (!actionsWrap || !msg || !msg.id) return;
+      if (actionsWrap.querySelector(".lb-save-note-btn")) return;
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "lb-btn lb-btn-subtle lb-btn-compact lb-save-note-btn";
+      btn.textContent = window._("notes.save_answer");
+      btn.addEventListener("click", function () {
+        btn.disabled = true;
+        fetch("/api/notes", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": window._csrfToken()
+          },
+          body: JSON.stringify({
+            project_id: projectId,
+            message_id: msg.id
+          })
+        })
+          .then(function (res) {
+            if (res.ok) {
+              btn.textContent = window._("notes.saved_badge");
+            } else {
+              btn.disabled = false;
+            }
+          })
+          .catch(function () {
+            btn.disabled = false;
+          });
+      });
+      actionsWrap.appendChild(btn);
     }
 
     function renderThread(messages) {
@@ -572,13 +602,7 @@
               bindCitationClicks(assistantNodes.body);
               renderUsedSources(assistantNodes.footer, assistantState.sources);
               assistantNodes.warnBadge.hidden = !Boolean(evData.has_invalid);
-              if (typeof window.lbDecorateAssistantMessage === "function") {
-                window.lbDecorateAssistantMessage(
-                  assistantNodes.el,
-                  assistantNodes.actionsWrap,
-                  assistantState
-                );
-              }
+              attachSaveAnswerButton(assistantNodes.actionsWrap, assistantState);
             } else if (evName === "done") {
               if (evData.conversation_id) {
                 activeConversationId = Number(evData.conversation_id);

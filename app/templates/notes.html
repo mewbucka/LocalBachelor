@@ -1,0 +1,221 @@
+{#-
+  Live Notes workspace page (architecture §3, §12; roadmap 5.5).
+
+  Shows all owner-scoped notes across projects (with optional project filter),
+  manual note creation, inline editing, and deletion. Saved chat answers keep
+  their inline [S<n>] markers and reference list intact.
+-#}
+{% extends "base.html" %}
+
+{% block title %}{{ _("notes.title") }} — {{ _("app.name") }}{% endblock %}
+
+{% block content %}
+<div class="lb-notes-page" id="lb-notes-page">
+  <div class="lb-project-header">
+    <div class="lb-project-title-group">
+      <h1>{{ _("notes.title") }}</h1>
+    </div>
+    {% if projects %}
+    <div class="lb-notes-filter">
+      <label class="lb-source-label" for="lb-notes-project-filter">{{ _("notes.filter_project") }}</label>
+      <select class="lb-input" id="lb-notes-project-filter">
+        <option value=""{% if selected_project_id is none %} selected{% endif %}>{{ _("notes.all_projects") }}</option>
+        {% for proj in projects %}
+        <option value="{{ proj.id }}"{% if selected_project_id == proj.id %} selected{% endif %}>{{ proj.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    {% endif %}
+  </div>
+
+  {% if projects %}
+  <form class="lb-note-create-form form-card" id="lb-note-create-form">
+    <h2>{{ _("notes.new") }}</h2>
+    <div class="lb-note-form-grid">
+      <select class="lb-setting-input" id="lb-note-project-id" name="project_id" aria-label="{{ _('nav.label.projects') }}" required>
+        {% for proj in projects %}
+        <option value="{{ proj.id }}"{% if selected_project_id == proj.id %} selected{% endif %}>{{ proj.name }}</option>
+        {% endfor %}
+      </select>
+      <input type="text"
+             class="lb-setting-input"
+             id="lb-note-title"
+             name="title"
+             maxlength="200"
+             placeholder="{{ _('notes.title_placeholder') }}"
+             aria-label="{{ _('notes.title_label') }}"
+             required>
+    </div>
+    <textarea class="lb-chat-textarea"
+              id="lb-note-content"
+              name="content"
+              rows="3"
+              placeholder="{{ _('notes.content_placeholder') }}"
+              aria-label="{{ _('notes.content_label') }}"
+              required></textarea>
+    <div class="lb-note-form-actions">
+      <button type="submit" class="lb-btn lb-btn-primary">{{ _("notes.create") }}</button>
+      <span class="lb-settings-status" id="lb-notes-status" role="status" aria-live="polite"></span>
+    </div>
+  </form>
+  {% else %}
+  <div class="lb-empty">
+    <p>{{ _("notes.need_project") }}</p>
+  </div>
+  {% endif %}
+
+  {% if notes %}
+  <ul class="lb-note-list" id="lb-note-list">
+    {% for note in notes %}
+    <li class="lb-note-card form-card" data-note-id="{{ note.id }}">
+      <div class="lb-note-card-head">
+        <div class="lb-note-meta">
+          <strong class="lb-note-title">{{ note.title }}</strong>
+          {% if note.project_name %}
+          <a class="lb-setting-badge" href="/projects/{{ note.project_id }}">{{ note.project_name }}</a>
+          {% endif %}
+          {% if note.message_id %}
+          <span class="lb-setting-badge lb-source-own">{{ _("notes.from_chat") }}</span>
+          {% endif %}
+        </div>
+        <div class="lb-source-actions">
+          <button type="button" class="lb-btn lb-btn-subtle lb-btn-compact lb-note-edit-btn">
+            {{ _("notes.edit") }}
+          </button>
+          <button type="button" class="lb-btn lb-btn-danger lb-btn-compact lb-note-delete-btn" data-note-id="{{ note.id }}">
+            {{ _("notes.delete") }}
+          </button>
+        </div>
+      </div>
+      <div class="lb-note-body">{{ note.content }}</div>
+      <form class="lb-note-edit-form" hidden>
+        <input type="text" class="lb-setting-input lb-note-edit-title" maxlength="200" value="{{ note.title }}" required>
+        <textarea class="lb-chat-textarea lb-note-edit-content" rows="4" required>{{ note.content }}</textarea>
+        <div class="lb-note-form-actions">
+          <button type="submit" class="lb-btn lb-btn-primary lb-btn-compact">{{ _("notes.save") }}</button>
+          <button type="button" class="lb-btn lb-btn-subtle lb-btn-compact lb-note-edit-cancel">{{ _("notes.cancel") }}</button>
+        </div>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+  {% elif projects %}
+  <div class="lb-empty">
+    <p>{{ _("notes.empty") }}</p>
+  </div>
+  {% endif %}
+</div>
+
+<script>
+  (function () {
+    var page = document.getElementById("lb-notes-page");
+    if (!page) return;
+    var statusEl = document.getElementById("lb-notes-status");
+
+    function setStatus(msg, state) {
+      if (!statusEl) return;
+      statusEl.textContent = msg || "";
+      statusEl.className = "lb-settings-status" + (state ? " lb-status-" + state : "");
+    }
+
+    var filterEl = document.getElementById("lb-notes-project-filter");
+    if (filterEl) {
+      filterEl.addEventListener("change", function () {
+        var pid = filterEl.value;
+        window.location.href = pid ? "/notes?project_id=" + encodeURIComponent(pid) : "/notes";
+      });
+    }
+
+    var createForm = document.getElementById("lb-note-create-form");
+    if (createForm) {
+      createForm.addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        var pid = Number(document.getElementById("lb-note-project-id").value);
+        var title = document.getElementById("lb-note-title").value.trim();
+        var content = document.getElementById("lb-note-content").value.trim();
+        if (!title || !content) return;
+        fetch("/api/notes", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": window._csrfToken()
+          },
+          body: JSON.stringify({ project_id: pid, title: title, content: content })
+        })
+          .then(function (res) {
+            return res.json().catch(function () { return {}; }).then(function (data) {
+              return { ok: res.ok, data: data };
+            });
+          })
+          .then(function (result) {
+            if (result.ok) {
+              window.location.reload();
+            } else {
+              setStatus((result.data && result.data.detail) || window._("notes.error.save"), "error");
+            }
+          })
+          .catch(function () {
+            setStatus(window._("notes.error.save"), "error");
+          });
+      });
+    }
+
+    page.querySelectorAll(".lb-note-card").forEach(function (card) {
+      var noteId = card.dataset.noteId;
+      var bodyEl = card.querySelector(".lb-note-body");
+      var editForm = card.querySelector(".lb-note-edit-form");
+      var editBtn = card.querySelector(".lb-note-edit-btn");
+      var cancelBtn = card.querySelector(".lb-note-edit-cancel");
+      var delBtn = card.querySelector(".lb-note-delete-btn");
+
+      if (editBtn && editForm && bodyEl) {
+        editBtn.addEventListener("click", function () {
+          bodyEl.hidden = true;
+          editForm.hidden = false;
+        });
+      }
+      if (cancelBtn && editForm && bodyEl) {
+        cancelBtn.addEventListener("click", function () {
+          editForm.hidden = true;
+          bodyEl.hidden = false;
+        });
+      }
+      if (editForm) {
+        editForm.addEventListener("submit", function (ev) {
+          ev.preventDefault();
+          var title = editForm.querySelector(".lb-note-edit-title").value.trim();
+          var content = editForm.querySelector(".lb-note-edit-content").value.trim();
+          if (!title || !content) return;
+          fetch("/api/notes/" + encodeURIComponent(noteId), {
+            method: "PATCH",
+            headers: {
+              "Content-Type": "application/json",
+              "X-CSRF-Token": window._csrfToken()
+            },
+            body: JSON.stringify({ title: title, content: content })
+          }).then(function (res) {
+            if (res.ok) window.location.reload();
+          });
+        });
+      }
+      if (delBtn) {
+        delBtn.addEventListener("click", function () {
+          if (!window.confirm(window._("notes.delete_confirm"))) return;
+          fetch("/api/notes/" + encodeURIComponent(noteId), {
+            method: "DELETE",
+            headers: { "X-CSRF-Token": window._csrfToken() }
+          }).then(function (res) {
+            if (res.ok) window.location.reload();
+          });
+        });
+      }
+    });
+  })();
+</script>
+{% endblock %}
+
+{% block context %}
+<div class="lb-empty">
+  <h2>{{ _("notes.context_hint") }}</h2>
+</div>
+{% endblock %}

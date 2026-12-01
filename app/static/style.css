@@ -1907,3 +1907,119 @@ a.lb-toggle-btn:hover {
   padding: 0.55rem 1rem;
   font-size: 0.85rem;
 }
+
+.lb-notes-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.lb-notes-toggle input[type="checkbox"] {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+/* -- notes workspace (roadmap 5.5) ----------------------------------------- */
+
+.lb-notes-page {
+  max-width: 54rem;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.lb-notes-filter {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.lb-note-create-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.lb-note-create-form h2 {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.lb-note-form-grid {
+  display: grid;
+  grid-template-columns: 14rem minmax(0, 1fr);
+  gap: 0.55rem;
+}
+
+@media (max-width: 720px) {
+  .lb-note-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.lb-note-form-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.lb-note-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.lb-note-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.lb-note-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.lb-note-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.lb-note-title {
+  font-size: 0.96rem;
+  font-weight: 600;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.lb-note-body {
+  font-size: 0.89rem;
+  line-height: 1.55;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.lb-note-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.lb-note-edit-form[hidden],
+.lb-note-body[hidden] {
+  display: none;
+}

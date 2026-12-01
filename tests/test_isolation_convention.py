@@ -44,6 +44,7 @@ REQUIRED_NEGATIVE_SUITES = {
     "chunks": "tests.test_repositories_chunks",
     "conversations": "tests.test_repositories_conversations",
     "messages": "tests.test_repositories_messages",
+    "notes": "tests.test_repositories_notes",
 }
 
 
