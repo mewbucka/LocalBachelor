@@ -220,7 +220,10 @@ def test_settings_page_uk_visible_text_in_catalog(client):
 
 def test_balanced_workspace_columns_and_modal_viewer_css():
     css = _css()
-    assert "grid-template-columns: 220px minmax(0, 1fr) clamp(320px, 24vw, 360px);" in css
+    assert (
+        "grid-template-columns: clamp(260px, 21vw, 290px) "
+        "minmax(0, 1fr) clamp(260px, 21vw, 290px);"
+    ) in css
     assert ".lb-dialog.lb-viewer-dialog" in css
     assert "width: min(860px, 90vw);" in css
     assert "max-height: 82vh;" in css
