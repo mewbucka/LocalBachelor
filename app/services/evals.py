@@ -22,6 +22,7 @@ from app.db.engine import build_engine, create_session_factory
 from app.db.vec import ensure_virtual_tables
 from app.models import Base, Chunk, Source
 from app.models.base import utc_now_iso
+from app.providers.chat import ChatMessage, ChatParams, ChatProvider
 from app.providers.common import ConnectionStatus, estimate_tokens_fallback
 from app.providers.embeddings.base import (
     EmbeddingFingerprint,
@@ -33,16 +34,34 @@ from app.repositories.projects import ProjectRepository
 from app.repositories.settings import SettingsRepository
 from app.repositories.sources import SourceRepository
 from app.repositories.users import UserRepository
+from app.services.chat import (
+    DEFAULT_CONTEXT_BUDGET,
+    DEFAULT_TEMPERATURE,
+    fit_chunks_and_history_to_budget,
+)
 from app.services.chunker import (
     DEFAULT_CHUNK_OVERLAP_TOKENS,
     DEFAULT_CHUNK_TARGET_TOKENS,
     ChunkConfig,
 )
+from app.services.citations import (
+    ValidatedCitation,
+    build_marker_map,
+    citation_summary,
+    validate_citations,
+)
 from app.services.indexer import index_source
+from app.services.prompts import (
+    format_notes_block,
+    format_sources_block,
+    render_system_prompt,
+    resolve_system_prompt,
+)
 from app.services.retrieval import (
     DEFAULT_CANDIDATES,
     DEFAULT_RRF_K,
     DEFAULT_TOP_K,
+    RetrievedChunk,
     retrieve,
 )
 
@@ -54,6 +73,95 @@ DEFAULT_DOCS_DIR = Path("evals/docs")
 DEFAULT_FIXTURES_PATH = Path("evals/fixtures/sample_qa.json")
 
 _WORD_RE = re.compile(r"[^\W_]+", flags=re.UNICODE)
+
+#: Bilingual (EN + UK) explicit absence / insufficient-evidence patterns for Tier 3 abstention.
+_ABSTENTION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\b("
+        r"do not contain|does not contain|don't contain|doesn't contain|"
+        r"no information|not mentioned|not stated|not provided|not specified|"
+        r"not found in|cannot answer|can't answer|cannot be determined|"
+        r"insufficient (?:evidence|information|data)|no evidence|"
+        r"sources? do not|sources? does not|unavailable in the (?:provided )?sources?"
+        r")\b",
+        flags=re.IGNORECASE,
+    ),
+    re.compile(
+        r"("
+        r"не міст(?:ить|ять)|немає інформаці|відсутн(?:я|і) інформаці|"
+        r"не вказано|не зазначено|не згадується|недостатньо (?:даних|інформації|доказів)|"
+        r"неможливо (?:визначити|відповісти)|у (?:наданих )?джерелах (?:немає|відсутн)|"
+        r"не знайдено в (?:наданих )?джерелах"
+        r")",
+        flags=re.IGNORECASE,
+    ),
+)
+
+
+def evaluate_grounding(
+    answer_text: str,
+    validated_citations: Sequence[ValidatedCitation],
+) -> bool:
+    """Tier 2 Grounding check (architecture §16): >=1 valid citation AND 0 invalid citations."""
+    if not answer_text.strip():
+        return False
+    summary = citation_summary(validated_citations)
+    return int(summary["valid_count"]) >= 1 and int(summary["invalid_count"]) == 0
+
+
+def is_explicit_abstention(answer_text: str) -> bool:
+    """True when ``answer_text`` explicitly states the absence of evidence (EN or UK)."""
+    cleaned = answer_text.strip()
+    if not cleaned:
+        return False
+    return any(pat.search(cleaned) is not None for pat in _ABSTENTION_PATTERNS)
+
+
+def evaluate_abstention(
+    answer_text: str,
+    validated_citations: Sequence[ValidatedCitation],
+) -> bool:
+    """Tier 3 Abstention check (architecture §16): explicit absence statement AND 0 markers."""
+    return len(validated_citations) == 0 and is_explicit_abstention(answer_text)
+
+
+async def _generate_sources_only_answer(
+    *,
+    session: Session,
+    chat_provider: ChatProvider,
+    question: str,
+    retrieved_chunks: Sequence[RetrievedChunk],
+    context_budget: int = DEFAULT_CONTEXT_BUDGET,
+) -> tuple[str, list[ValidatedCitation], int]:
+    """Run strict ``sources_only`` prompt composition, streaming, and citation validation."""
+    prompt_tpl = resolve_system_prompt(session, "sources_only")
+    notes_block = format_notes_block(())
+    fitted_chunks, _ = fit_chunks_and_history_to_budget(
+        chunks=retrieved_chunks,
+        history=(),
+        user_message=question,
+        template_overhead_tokens=chat_provider.estimate_tokens(prompt_tpl.template),
+        notes_tokens=0,
+        budget_tokens=context_budget,
+        token_counter=chat_provider.estimate_tokens,
+    )
+    assigned_pairs, marker_map = build_marker_map(fitted_chunks, prefix="S")
+    system_prompt = render_system_prompt(
+        prompt_tpl.template,
+        sources_block=format_sources_block(assigned_pairs),
+        notes_block=notes_block,
+    )
+    messages = (
+        ChatMessage(role="system", content=system_prompt),
+        ChatMessage(role="user", content=question),
+    )
+    parts: list[str] = []
+    async for ev in chat_provider.stream(messages, ChatParams(temperature=DEFAULT_TEMPERATURE)):
+        if ev.type == "token" and ev.delta:
+            parts.append(ev.delta)
+    answer_text = "".join(parts)
+    validated = validate_citations(answer_text, marker_map, mode="sources_only")
+    return answer_text, validated, prompt_tpl.version
 
 
 @dataclass(frozen=True)
@@ -412,12 +520,15 @@ def run_retrieval_eval(
     fixtures_path: Path,
     config: EvalRunConfig | None = None,
     embedding_provider: EmbeddingProvider | None = None,
+    chat_provider: ChatProvider | None = None,
     output_dir: Path | None = None,
     run_id: str | None = None,
 ) -> dict[str, Any]:
-    """Run the retrieval evaluation suite in an isolated temp DB and return a §16 v1 JSON run.
+    """Run retrieval (and optional grounding + abstention) evals and return a §16 v1 JSON run.
 
-    When ``output_dir`` is provided, writes ``<output_dir>/<run_id>.json`` atomically.
+    When ``chat_provider`` is supplied, Tier 2 (``grounded_rate``) and Tier 3
+    (``abstention_rate``) are evaluated in strict ``sources_only`` mode.
+    When ``output_dir`` is provided, writes ``<output_dir>/<run_id>.json``.
     """
     cfg = config or EvalRunConfig()
     chunk_cfg = ChunkConfig(
@@ -429,6 +540,7 @@ def run_retrieval_eval(
 
     resolved_run_id = run_id or f"eval-{uuid.uuid4().hex[:12]}"
     created_at = utc_now_iso()
+    used_prompt_version = cfg.prompt_template_version
 
     with tempfile.TemporaryDirectory(prefix="lb_eval_") as tmp_str:
         tmp_dir = Path(tmp_str)
@@ -471,6 +583,8 @@ def run_retrieval_eval(
             results: list[dict[str, Any]] = []
             recall_5_vals: list[float] = []
             recall_10_vals: list[float] = []
+            grounded_vals: list[bool] = []
+            abstained_vals: list[bool] = []
 
             sess = sf()
             try:
@@ -503,6 +617,25 @@ def run_retrieval_eval(
                     if r10 is not None:
                         recall_10_vals.append(r10)
 
+                    grounded: bool | None = None
+                    abstained: bool | None = None
+                    if chat_provider is not None:
+                        answer_text, validated_cits, tpl_ver = asyncio.run(
+                            _generate_sources_only_answer(
+                                session=sess,
+                                chat_provider=chat_provider,
+                                question=fixture.question,
+                                retrieved_chunks=ret.chunks[: cfg.top_k],
+                            )
+                        )
+                        used_prompt_version = tpl_ver
+                        if fixture.is_unanswerable:
+                            abstained = evaluate_abstention(answer_text, validated_cits)
+                            abstained_vals.append(abstained)
+                        else:
+                            grounded = evaluate_grounding(answer_text, validated_cits)
+                            grounded_vals.append(grounded)
+
                     results.append(
                         {
                             "fixture_id": fixture.id,
@@ -512,8 +645,8 @@ def run_retrieval_eval(
                             "recall": round(r_at_top_k, 4) if r_at_top_k is not None else None,
                             "recall@5": round(r5, 4) if r5 is not None else None,
                             "recall@10": round(r10, 4) if r10 is not None else None,
-                            "grounded": None,
-                            "abstained": None,
+                            "grounded": grounded,
+                            "abstained": abstained,
                         }
                     )
             finally:
@@ -523,6 +656,18 @@ def run_retrieval_eval(
 
     avg_r5 = round(sum(recall_5_vals) / len(recall_5_vals), 4) if recall_5_vals else 0.0
     avg_r10 = round(sum(recall_10_vals) / len(recall_10_vals), 4) if recall_10_vals else 0.0
+    grounded_rate = (
+        round(sum(1 for g in grounded_vals if g) / len(grounded_vals), 4)
+        if grounded_vals
+        else None
+    )
+    abstention_rate = (
+        round(sum(1 for a in abstained_vals if a) / len(abstained_vals), 4)
+        if abstained_vals
+        else None
+    )
+
+    chat_model_label = chat_provider.model_id if chat_provider is not None else cfg.chat_model
 
     run_payload: dict[str, Any] = {
         "schema_version": EVAL_SCHEMA_VERSION,
@@ -539,15 +684,15 @@ def run_retrieval_eval(
                 "top_k": cfg.top_k,
                 "rrf_k": cfg.rrf_k,
             },
-            "prompt_template_version": cfg.prompt_template_version,
-            "chat_model": cfg.chat_model,
+            "prompt_template_version": used_prompt_version,
+            "chat_model": chat_model_label,
         },
         "results": results,
         "aggregates": {
             "recall@5": avg_r5,
             "recall@10": avg_r10,
-            "grounded_rate": None,
-            "abstention_rate": None,
+            "grounded_rate": grounded_rate,
+            "abstention_rate": abstention_rate,
         },
     }
 
@@ -555,6 +700,10 @@ def run_retrieval_eval(
         save_eval_run(run_payload, output_dir / f"{resolved_run_id}.json")
 
     return run_payload
+
+
+#: Alias covering all three §16 evaluation tiers (retrieval + grounding + abstention).
+run_eval = run_retrieval_eval
 
 
 def save_eval_run(run_payload: Mapping[str, Any], path: Path) -> Path:

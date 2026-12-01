@@ -205,7 +205,7 @@ Tasks marked (post-MVP) may land after.
 - [x] 5.5 Notes: save answers with citations; Notes tab; notes-as-context
       toggle.
 - [x] 5.6 System prompt editor (admin) with placeholder validation.
-- [ ] 5.7 Grounding + abstention eval tiers wired into eval runner.
+- [x] 5.7 Grounding + abstention eval tiers wired into eval runner.
 - [ ] 5.8 Docs sync.
 
 >>> MVP CHECKPOINT: validate vertical slice with own PDFs here. <<<

@@ -19,6 +19,7 @@ import json
 import sys
 from pathlib import Path
 
+from app.providers.chat import ChatProvider, OpenAICompatibleChatProvider
 from app.providers.embeddings import EmbeddingProvider, OpenAICompatibleEmbeddingProvider
 from app.services.evals import (
     DEFAULT_DOCS_DIR,
@@ -27,7 +28,7 @@ from app.services.evals import (
     OfflineHashEmbeddingProvider,
     compare_eval_runs,
     load_eval_run,
-    run_retrieval_eval,
+    run_eval,
 )
 
 
@@ -63,6 +64,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--embedding-prefix-query", default="", help="Query prefix")
     parser.add_argument("--embedding-prefix-passage", default="", help="Passage prefix")
     parser.add_argument(
+        "--chat-base-url",
+        default="",
+        help="Optional OpenAI-compatible chat base URL to run grounding + abstention tiers",
+    )
+    parser.add_argument("--chat-model", default="", help="Chat model ID for grounding/abstention")
+    parser.add_argument("--chat-api-key", default="", help="Optional chat API key")
+    parser.add_argument(
         "--compare",
         nargs=2,
         metavar=("BASELINE_JSON", "CANDIDATE_JSON"),
@@ -91,6 +99,14 @@ def main(argv: list[str] | None = None) -> int:
     else:
         emb = OfflineHashEmbeddingProvider(dim=args.embedding_dim or 256)
 
+    chat: ChatProvider | None = None
+    if args.chat_base_url:
+        chat = OpenAICompatibleChatProvider(
+            base_url=args.chat_base_url,
+            model_id=args.chat_model,
+            api_key=args.chat_api_key or None,
+        )
+
     cfg = EvalRunConfig(
         chunk_target_tokens=args.chunk_target,
         chunk_overlap_tokens=args.chunk_overlap,
@@ -98,11 +114,12 @@ def main(argv: list[str] | None = None) -> int:
         top_k=args.top_k,
         rrf_k=args.rrf_k,
     )
-    run = run_retrieval_eval(
+    run = run_eval(
         docs_dir=args.docs,
         fixtures_path=args.fixtures,
         config=cfg,
         embedding_provider=emb,
+        chat_provider=chat,
         output_dir=args.output_dir,
         run_id=args.run_id,
     )
