@@ -5,10 +5,10 @@ invariants the lock-in depends on:
 
 - ``/static/style.css`` is actually served (200, ``text/css``);
 - the light (``:root``) and dark (``[data-theme="dark"]``) variants define
-  the SAME set of ``--lb-*`` variables, so a theme is just an attribute
-  switch, not a second stylesheet;
+  the SAME set of theme/color CSS custom properties (Ink design tokens), so
+  a theme is just an attribute switch, not a second stylesheet;
 - every color lives INSIDE one of those two blocks — the rest of the sheet
-  references ``var(--lb-*)`` only, with no hardcoded hex / rgb / hsl;
+  references ``var(--*)`` only, with no hardcoded hex / rgb / rgba / hsl;
 - templates carry no inline ``<style>`` blocks;
 - every user-visible string on a rendered page is a catalog value (roadmap
   rule 8), so no hardcoded UI text leaks into the templates.
@@ -73,8 +73,19 @@ def _css() -> str:
     return STYLE_CSS.read_text(encoding="utf-8")
 
 
+_THEME_INVARIANT_PREFIXES = ("--font-", "--radius")
+
+
 def _var_names(block: str) -> set[str]:
-    return set(re.findall(r"--lb-[a-z0-9-]+", block))
+    return set(re.findall(r"(?<![a-zA-Z0-9_-])--[a-z0-9-]+(?=\s*:)", block))
+
+
+def _theme_var_names(block: str) -> set[str]:
+    return {
+        name
+        for name in _var_names(block)
+        if not name.startswith(_THEME_INVARIANT_PREFIXES)
+    }
 
 
 # -- served + theme variants -----------------------------------------------------
@@ -93,9 +104,11 @@ def test_theme_variants_define_the_same_variables():
     dark = re.search(r'\[data-theme="dark"\]\s*\{([^}]*)\}', css)
     assert root is not None, "the :root block (light theme) is missing"
     assert dark is not None, 'the [data-theme="dark"] block is missing'
-    light_vars = _var_names(root.group(1))
-    dark_vars = _var_names(dark.group(1))
-    assert light_vars, "the :root block defines no --lb-* variables"
+    root_all = _var_names(root.group(1))
+    assert {"--font-ui", "--font-display", "--radius", "--radius-sm", "--radius-lg"} <= root_all
+    light_vars = _theme_var_names(root.group(1))
+    dark_vars = _theme_var_names(dark.group(1))
+    assert light_vars, "the :root block defines no theme variables"
     assert light_vars == dark_vars, (
         "theme variants must define the same variable set; "
         f"light-only={sorted(light_vars - dark_vars)}, dark-only={sorted(dark_vars - light_vars)}"
@@ -109,6 +122,7 @@ def test_no_hardcoded_colors_outside_theme_blocks():
     hex_colors = re.findall(r"#[0-9a-fA-F]{3,8}\b", stripped)
     assert not hex_colors, f"hardcoded hex colors outside the theme blocks: {hex_colors}"
     assert "rgb(" not in stripped, "hardcoded rgb() color outside the theme blocks"
+    assert "rgba(" not in stripped, "hardcoded rgba() color outside the theme blocks"
     assert "hsl(" not in stripped, "hardcoded hsl() color outside the theme blocks"
 
 
@@ -153,12 +167,14 @@ def _locale_of(html: str) -> str:
 def _assert_visible_text_in_catalog(client, path, headers=None) -> None:
     html = client.get(path, headers=headers or {}).text
     locale = _locale_of(html)
-    # The EN/UK language-switcher buttons are structural labels, not
-    # translatable content; everything else must be a catalog value.
-    allowed = set(load_catalog(locale).values()) | {"EN", "UK"}
+    # Structural non-translatable labels: EN/UK language buttons, the brand
+    # monogram "L", and 2-digit section index badges ("01".."09").
+    allowed = set(load_catalog(locale).values()) | {"EN", "UK", "L"}
     extractor = _VisibleTextExtractor()
     extractor.feed(html)
     for chunk in extractor.chunks:
+        if re.fullmatch(r"0[1-9]", chunk):
+            continue
         assert chunk in allowed, (
             f"un-cataloged visible text in {path} (locale {locale}): {chunk!r}"
         )

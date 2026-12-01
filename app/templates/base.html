@@ -39,7 +39,10 @@
 <body>
   {% set locale = jinja_locale() %}
   <header class="lb-header">
-    <a class="lb-name" href="/">{{ _("app.name") }}</a>
+    <a class="lb-name" href="/">
+      <span class="lb-brand-mark" aria-hidden="true">L</span>
+      <span class="lb-brand-text">{{ _("app.name") }}</span>
+    </a>
     <div class="lb-header-actions">
       {# theme toggle: signed in -> PUT /api/settings then reload;
          anonymous -> form POST /theme (sets the lb_theme cookie) #}
@@ -152,89 +155,109 @@
   <div class="lb-shell">
     <aside class="lb-sidebar">
       <nav class="lb-nav" aria-label="{{ _('nav.label.projects') }}">
-        {% if request.state.session_user_id %}
-        <div class="lb-sidebar-section">
-          <span class="lb-sidebar-heading">{{ _('nav.label.projects') }}</span>
-          <form class="lb-project-create-form" id="lb-project-create-form">
-            <input type="text"
-                   class="lb-project-input"
-                   id="lb-new-project-name"
-                   name="name"
-                   maxlength="200"
-                   placeholder="{{ _('projects.name_placeholder') }}"
-                   aria-label="{{ _('projects.new') }}"
-                   required>
-            <button type="submit" class="lb-btn lb-btn-primary">{{ _('projects.create') }}</button>
-          </form>
-          <p class="lb-project-error" id="lb-project-create-error" role="alert" hidden></p>
-          {% set _projects = sidebar_projects|default([]) %}
-          {% if _projects %}
-          <ul class="lb-project-list" id="lb-project-list">
-            {% for proj in _projects %}
-            <li class="lb-project-item">
-              <a class="lb-nav-item lb-nav-link{% if active_project_id|default(none) == proj.id %} lb-nav-active{% endif %}"
-                 href="/projects/{{ proj.id }}">{{ proj.name }}</a>
-            </li>
-            {% endfor %}
-          </ul>
+        <div class="lb-sidebar-top">
+          {% if request.state.session_user_id %}
+          <div class="lb-sidebar-section">
+            <form class="lb-project-create-form" id="lb-project-create-form" method="post" action="/api/projects">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <input type="text"
+                     class="lb-project-input"
+                     id="lb-new-project-name"
+                     name="name"
+                     maxlength="200"
+                     placeholder="{{ _('projects.name_placeholder') }}"
+                     aria-label="{{ _('projects.new') }}"
+                     required>
+              <button type="submit" class="lb-btn lb-btn-primary lb-project-create-btn">
+                <svg aria-hidden="true" width="13" height="13" viewBox="0 0 14 14" fill="none">
+                  <path d="M7 2.5v9M2.5 7h9" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
+                </svg>
+                <span>{{ _('projects.new') }}</span>
+              </button>
+            </form>
+            <p class="lb-project-error" id="lb-project-create-error" role="alert" hidden></p>
+            <span class="lb-sidebar-heading">{{ _('nav.label.projects') }}</span>
+            {% set _projects = sidebar_projects|default([]) %}
+            {% if _projects %}
+            <ul class="lb-project-list" id="lb-project-list">
+              {% for proj in _projects %}
+              <li class="lb-project-item">
+                <a class="lb-nav-item lb-nav-link{% if active_project_id|default(none) == proj.id %} lb-nav-active{% endif %}"
+                   href="/projects/{{ proj.id }}"
+                   title="{{ proj.name }}"><span class="lb-nav-label-truncate">{{ proj.name }}</span></a>
+              </li>
+              {% endfor %}
+            </ul>
+            {% else %}
+            <span class="lb-nav-hint">{{ _('projects.empty') }}</span>
+            {% endif %}
+          </div>
+          <script>
+            (function () {
+              var form = document.getElementById("lb-project-create-form");
+              var input = document.getElementById("lb-new-project-name");
+              var errEl = document.getElementById("lb-project-create-error");
+              if (!form || !input) return;
+              form.addEventListener("submit", function (ev) {
+                ev.preventDefault();
+                var name = input.value.trim();
+                if (!name) return;
+                if (errEl) { errEl.hidden = true; errEl.textContent = ""; }
+                fetch("/api/projects", {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    "X-CSRF-Token": window._csrfToken()
+                  },
+                  body: JSON.stringify({ name: name })
+                })
+                  .then(function (res) {
+                    return res.json().catch(function () { return {}; }).then(function (data) {
+                      return { ok: res.ok, data: data };
+                    });
+                  })
+                  .then(function (result) {
+                    if (result.ok && result.data && result.data.id) {
+                      window.location.href = "/projects/" + encodeURIComponent(result.data.id);
+                    } else if (errEl) {
+                      errEl.textContent =
+                        (result.data && result.data.detail) || window._("projects.error.save");
+                      errEl.hidden = false;
+                    }
+                  })
+                  .catch(function () {
+                    if (errEl) {
+                      errEl.textContent = window._("projects.error.save");
+                      errEl.hidden = false;
+                    }
+                  });
+              });
+            })();
+          </script>
           {% else %}
-          <span class="lb-nav-hint">{{ _('projects.empty') }}</span>
+          <span class="lb-nav-item lb-nav-disabled">{{ _('nav.label.projects') }}</span>
+          {% endif %}
+
+          <div class="lb-sidebar-divider" aria-hidden="true"></div>
+          <div class="lb-nav-item lb-nav-disabled">
+            <span>{{ _('nav.label.notes') }}</span>
+            <span class="lb-nav-soon">{{ _('nav.label.coming_soon') }}</span>
+          </div>
+        </div>
+
+        {% if request.state.session_user_id or is_admin|default(false) %}
+        <div class="lb-sidebar-footer">
+          {# settings (task 2.1): a real page once signed in #}
+          {% if request.state.session_user_id %}
+          <a class="lb-nav-item lb-nav-link{% if request.url.path == '/settings' %} lb-nav-active{% endif %}"
+             href="/settings">{{ _('nav.label.settings') }}</a>
+          {% endif %}
+          {# admin user management (task 1.5): shown only to active admins #}
+          {% if is_admin|default(false) %}
+          <a class="lb-nav-item lb-nav-link{% if request.url.path == '/admin' %} lb-nav-active{% endif %}"
+             href="/admin">{{ _('nav.label.admin') }}</a>
           {% endif %}
         </div>
-        <script>
-          (function () {
-            var form = document.getElementById("lb-project-create-form");
-            var input = document.getElementById("lb-new-project-name");
-            var errEl = document.getElementById("lb-project-create-error");
-            if (!form || !input) return;
-            form.addEventListener("submit", function (ev) {
-              ev.preventDefault();
-              var name = input.value.trim();
-              if (!name) return;
-              if (errEl) { errEl.hidden = true; errEl.textContent = ""; }
-              fetch("/api/projects", {
-                method: "POST",
-                headers: {
-                  "Content-Type": "application/json",
-                  "X-CSRF-Token": window._csrfToken()
-                },
-                body: JSON.stringify({ name: name })
-              })
-                .then(function (res) {
-                  return res.json().catch(function () { return {}; }).then(function (data) {
-                    return { ok: res.ok, data: data };
-                  });
-                })
-                .then(function (result) {
-                  if (result.ok && result.data && result.data.id) {
-                    window.location.href = "/projects/" + result.data.id;
-                  } else if (errEl) {
-                    errEl.textContent =
-                      (result.data && result.data.detail) || window._("projects.error.save");
-                    errEl.hidden = false;
-                  }
-                })
-                .catch(function () {
-                  if (errEl) {
-                    errEl.textContent = window._("projects.error.save");
-                    errEl.hidden = false;
-                  }
-                });
-            });
-          })();
-        </script>
-        {% else %}
-        <span class="lb-nav-item lb-nav-disabled">{{ _('nav.label.projects') }}</span>
-        {% endif %}
-        <span class="lb-nav-item lb-nav-disabled">{{ _('nav.label.notes') }}</span>
-        <span class="lb-nav-hint">{{ _('nav.label.coming_soon') }}</span>
-        {# settings (task 2.1): a real page once signed in #}
-        {% if request.state.session_user_id %}
-        <a class="lb-nav-item lb-nav-link" href="/settings">{{ _('nav.label.settings') }}</a>
-        {% endif %}
-        {# admin user management (task 1.5): shown only to active admins #}
-        {% if is_admin|default(false) %}
-        <a class="lb-nav-item lb-nav-link" href="/admin">{{ _('nav.label.admin') }}</a>
         {% endif %}
       </nav>
     </aside>

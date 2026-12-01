@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
+from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy.orm import Session
 
 from app.api.sources import serialize_project_sources
@@ -56,16 +58,37 @@ def list_projects(
     return [_project_dict(p) for p in projects]
 
 
+def _is_form(request: Request) -> bool:
+    """True for a form-encoded browser submission; else the JSON API path."""
+    ctype = request.headers.get("content-type", "").lower()
+    return ctype.startswith("application/x-www-form-urlencoded") or ctype.startswith(
+        "multipart/form-data"
+    )
+
+
 @router.post("/api/projects")
-def create_project(
-    body: ProjectPayload,
+async def create_project(
     request: Request,
     db: Session = Depends(get_db),
     user: User | None = Depends(get_current_user),
-) -> JSONResponse:
-    """Create a project owned by the caller."""
+) -> Response:
+    """Create a project owned by the caller (JSON 201 or form 303 redirect)."""
     current = _require_user(request, user)
     locale = request_locale(request)
+    if _is_form(request):
+        form = await request.form()
+        raw_name = form.get("name")
+        name = raw_name if isinstance(raw_name, str) else ""
+        try:
+            project = ProjectRepository(db, current.id).create(name)
+        except ValueError:
+            raise HTTPException(422, detail=translate("projects.error.name", locale)) from None
+        return RedirectResponse(f"/projects/{project.id}", status_code=303)
+
+    try:
+        body = ProjectPayload.model_validate_json(await request.body())
+    except PydanticValidationError as exc:
+        raise RequestValidationError(exc.errors()) from exc
     try:
         project = ProjectRepository(db, current.id).create(body.name)
     except ValueError:

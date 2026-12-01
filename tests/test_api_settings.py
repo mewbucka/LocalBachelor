@@ -430,9 +430,12 @@ def test_settings_page_renders_in_uk(page_client):
     response = page_client.get("/settings")
     assert response.status_code == 200
     html = response.text
-    for title in ("Чат", "Вбудовування", "Пошук", "Інгестія", "Інтерфейс"):
+    for title in ("Чат", "Embedding-модель", "Пошук", "Обробка документів", "Інтерфейс"):
         assert title in html
-    assert "Отримані фрагменти (top-k)" in html
+    assert "Фрагментів у контексті (top-k)" in html
+    assert "Розмірність (dim)" in html
+    assert "Розмір чанка (токени)" in html
+    assert "Перекриття чанків (токени)" in html
     assert "Налаштування" in html
 
 

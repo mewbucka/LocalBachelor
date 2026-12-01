@@ -24,7 +24,7 @@
   {% endif %}
 
   {# create form: POST /api/admin/users (form path, CSRF) -> 303 /admin #}
-  <section class="lb-admin-create">
+  <section class="lb-admin-create form-card">
     <h2>{{ _("admin.add") }}</h2>
     <form method="post" action="/api/admin/users" class="lb-admin-create-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -48,48 +48,56 @@
   </section>
 
   {# account table: per-row deactivate/reactivate + reset-password controls #}
-  <table class="lb-admin-table">
-    <thead>
-      <tr>
-        <th>{{ _("setup.username") }}</th>
-        <th>{{ _("admin.role") }}</th>
-        <th>{{ _("admin.lang") }}</th>
-        <th>{{ _("admin.status") }}</th>
-        <th>{{ _("admin.created_at") }}</th>
-        <th></th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for u in users %}
-      <tr class="lb-admin-row{% if not u.active %} lb-admin-row-inactive{% endif %}">
-        <td>{{ u.username }}</td>
-        <td>{{ _("admin.role." ~ u.role) }}</td>
-        <td>{{ _("lang." ~ u.lang) }}</td>
-        <td>{{ _("admin.active") if u.active else _("admin.inactive") }}</td>
-        <td>{{ u.created_at }}</td>
-        <td class="lb-admin-row-actions">
-          <form method="post" action="/api/admin/users/{{ u.id }}" class="lb-admin-inline">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            {% if u.active %}
-            <input type="hidden" name="active" value="0">
-            <button type="submit" class="lb-btn lb-btn-danger">{{ _("admin.deactivate") }}</button>
-            {% else %}
-            <input type="hidden" name="active" value="1">
-            <button type="submit" class="lb-btn">{{ _("admin.activate") }}</button>
-            {% endif %}
-          </form>
-          <details class="lb-admin-reset">
-            <summary>{{ _("admin.reset_password") }}</summary>
-            <form method="post" action="/api/admin/users/{{ u.id }}" class="lb-admin-inline">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-              <input type="password" name="password" minlength="8" required>
-              <button type="submit" class="lb-btn">{{ _("admin.reset_password") }}</button>
-            </form>
-          </details>
-        </td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <section class="form-card">
+    <div class="lb-table-wrap">
+      <table class="lb-admin-table">
+        <thead>
+          <tr>
+            <th>{{ _("setup.username") }}</th>
+            <th>{{ _("admin.role") }}</th>
+            <th>{{ _("admin.lang") }}</th>
+            <th>{{ _("admin.status") }}</th>
+            <th>{{ _("admin.created_at") }}</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for u in users %}
+          <tr class="lb-admin-row{% if not u.active %} lb-admin-row-inactive{% endif %}">
+            <td><strong>{{ u.username }}</strong></td>
+            <td>{{ _("admin.role." ~ u.role) }}</td>
+            <td>{{ _("lang." ~ u.lang) }}</td>
+            <td>
+              <span class="lb-status-badge {% if u.active %}lb-badge-ready{% else %}lb-badge-cancelled{% endif %}">
+                {{ _("admin.active") if u.active else _("admin.inactive") }}
+              </span>
+            </td>
+            <td class="lb-admin-created">{{ u.created_at }}</td>
+            <td class="lb-admin-row-actions">
+              <form method="post" action="/api/admin/users/{{ u.id }}" class="lb-admin-inline">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                {% if u.active %}
+                <input type="hidden" name="active" value="0">
+                <button type="submit" class="lb-btn lb-btn-danger lb-btn-compact">{{ _("admin.deactivate") }}</button>
+                {% else %}
+                <input type="hidden" name="active" value="1">
+                <button type="submit" class="lb-btn lb-btn-compact">{{ _("admin.activate") }}</button>
+                {% endif %}
+              </form>
+              <details class="lb-admin-reset">
+                <summary class="lb-btn lb-btn-subtle lb-btn-compact">{{ _("admin.reset_password") }}</summary>
+                <form method="post" action="/api/admin/users/{{ u.id }}" class="lb-admin-reset-form">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <input type="password" name="password" minlength="8" aria-label="{{ _('setup.password') }}" required>
+                  <button type="submit" class="lb-btn lb-btn-primary lb-btn-compact">{{ _("admin.reset_password") }}</button>
+                </form>
+              </details>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
 </div>
 {% endblock %}

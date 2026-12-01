@@ -42,21 +42,27 @@
   </p>
 
   {% for section in sections %}
-  <section class="lb-settings-section" data-section="{{ section.key }}">
-    <h2>{{ section.title }}</h2>
+  <section class="lb-settings-section form-card" data-section="{{ section.key }}">
+    <div class="lb-section-head">
+      <span class="lb-section-num" aria-hidden="true">{{ "%02d"|format(loop.index) }}</span>
+      <h2>{{ section.title }}</h2>
+    </div>
     <form class="lb-settings-form" data-section-form="{{ section.key }}">
       {% if section.provider_picker %}
       <div class="lb-setting-row">
-        <label class="lb-setting-label" for="{{ section.provider_picker.id }}">
-          {{ section.provider_picker.label }}
-        </label>
-        <div class="lb-setting-field">
+        <div class="lb-setting-meta">
+          <label class="lb-setting-label" for="{{ section.provider_picker.id }}">
+            {{ section.provider_picker.label }}
+          </label>
+        </div>
+        <div class="lb-setting-control">
           <select class="lb-setting-input" id="{{ section.provider_picker.id }}">
             <option value="{{ section.provider_picker.value }}" selected>
               {{ section.provider_picker.option_label }}
             </option>
           </select>
         </div>
+        <div class="lb-setting-tail"></div>
       </div>
       {% endif %}
 
@@ -71,7 +77,7 @@
           <p class="lb-setting-warning" role="alert">{{ _("settings.re_enter_required") }}</p>
           {% endif %}
         </div>
-        <div class="lb-setting-field">
+        <div class="lb-setting-control">
           {% if item.input_type == "select" %}
           <select class="lb-setting-input"
                   id="setting-{{ item.key }}"
@@ -120,27 +126,29 @@
                  {% if not item.editable %}disabled aria-disabled="true"{% endif %}>
           {% if item.model_picker_kind %}
           <datalist id="datalist-{{ item.key }}"></datalist>
-          {% if item.editable %}
-          <button type="button" class="lb-btn lb-fetch-models-btn"
+          {% endif %}
+          {% endif %}
+        </div>
+        <div class="lb-setting-tail">
+          {% if item.model_picker_kind and item.editable %}
+          <button type="button" class="lb-btn lb-btn-compact lb-fetch-models-btn"
                   data-fetch-kind="{{ item.model_picker_kind }}"
                   data-model-input="setting-{{ item.key }}">
             {{ _("settings.fetch_models") }}
           </button>
           {% endif %}
-          {% endif %}
-          {% endif %}
 
           <span class="lb-setting-badge lb-source-{{ item.source }}">{{ item.source_label }}</span>
 
           {% if item.can_clear_secret %}
-          <button type="button" class="lb-btn lb-btn-danger lb-clear-secret-btn"
+          <button type="button" class="lb-btn lb-btn-danger lb-btn-compact lb-clear-secret-btn"
                   data-clear-key="{{ item.key }}">
             {{ _("settings.clear_key") }}
           </button>
           {% endif %}
 
           {% if item.can_reset %}
-          <button type="button" class="lb-btn lb-reset-setting-btn"
+          <button type="button" class="lb-btn lb-btn-subtle lb-btn-compact lb-reset-setting-btn"
                   data-reset-key="{{ item.key }}">
             {{ _("settings.reset_default") }}
           </button>

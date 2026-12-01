@@ -14,22 +14,29 @@
 {% block content %}
 <div class="lb-project-workspace" data-project-id="{{ project.id }}">
   <div class="lb-project-header">
-    <h1 id="lb-project-title">{{ project.name }}</h1>
-    <div class="lb-project-actions">
-      <details class="lb-project-rename">
-        <summary class="lb-btn">{{ _("projects.rename") }}</summary>
-        <form class="lb-project-rename-form" id="lb-project-rename-form">
-          <input type="text"
-                 class="lb-setting-input"
-                 id="lb-project-rename-input"
-                 name="name"
-                 maxlength="200"
-                 value="{{ project.name }}"
-                 required>
-          <button type="submit" class="lb-btn lb-btn-primary">{{ _("projects.save") }}</button>
-        </form>
-      </details>
-      <button type="button" class="lb-btn lb-btn-danger" id="lb-project-delete-btn">
+    <div class="lb-project-title-group">
+      <h1 id="lb-project-title">{{ project.name }}</h1>
+      <form class="lb-project-rename-form" id="lb-project-rename-form" hidden>
+        <input type="text"
+               class="lb-input"
+               id="lb-project-rename-input"
+               name="name"
+               maxlength="200"
+               value="{{ project.name }}"
+               aria-label="{{ _('projects.rename') }}"
+               required>
+        <button type="submit" class="lb-btn lb-btn-primary lb-btn-compact">{{ _("projects.save") }}</button>
+        <button type="button"
+                class="lb-btn lb-btn-subtle lb-btn-compact"
+                id="lb-project-rename-cancel"
+                aria-label="{{ _('ui.close_symbol') }}">{{ _("ui.close_symbol") }}</button>
+      </form>
+    </div>
+    <div class="lb-project-actions" id="lb-project-actions">
+      <button type="button" class="lb-btn lb-btn-subtle lb-btn-compact" id="lb-project-rename-toggle">
+        {{ _("projects.rename") }}
+      </button>
+      <button type="button" class="lb-btn lb-btn-danger lb-btn-compact" id="lb-project-delete-btn">
         {{ _("projects.delete") }}
       </button>
     </div>
@@ -40,10 +47,11 @@
     <h2>{{ _("projects.sources_heading") }}</h2>
 
     <div class="lb-sources-controls">
-      <form class="lb-source-form" id="lb-source-upload-form">
+      <form class="lb-source-form form-card" id="lb-source-upload-form">
         <label class="lb-source-label" for="lb-source-file-input">{{ _("sources.upload_label") }}</label>
         <div class="lb-source-form-row">
           <input type="file"
+                 class="lb-file-input"
                  id="lb-source-file-input"
                  name="file"
                  accept=".pdf,.docx,.md,.markdown,.txt,.html,.htm"
@@ -52,7 +60,7 @@
         </div>
       </form>
 
-      <form class="lb-source-form" id="lb-source-url-form">
+      <form class="lb-source-form form-card" id="lb-source-url-form">
         <label class="lb-source-label" for="lb-source-url-input">{{ _("sources.url_label") }}</label>
         <div class="lb-source-form-row">
           <input type="text"
@@ -94,18 +102,18 @@
         </div>
         <div class="lb-source-actions">
           <button type="button"
-                  class="lb-btn lb-source-view-btn"
+                  class="lb-btn lb-btn-compact lb-source-view-btn"
                   data-source-id="{{ src.id }}"
                   data-source-title="{{ src.title }}">
             {{ _("sources.view") }}
           </button>
           <button type="button"
-                  class="lb-btn lb-source-reindex-btn"
+                  class="lb-btn lb-btn-subtle lb-btn-compact lb-source-reindex-btn"
                   data-source-id="{{ src.id }}">
             {{ _("sources.reindex") }}
           </button>
           <button type="button"
-                  class="lb-btn lb-btn-danger lb-source-delete-btn"
+                  class="lb-btn lb-btn-danger lb-btn-compact lb-source-delete-btn"
                   data-source-id="{{ src.id }}">
             {{ _("sources.delete") }}
           </button>
@@ -141,8 +149,34 @@
       srcStatusEl.className = "lb-settings-status" + (state ? " lb-status-" + state : "");
     }
 
+    var titleEl = document.getElementById("lb-project-title");
+    var actionsEl = document.getElementById("lb-project-actions");
+    var renameToggle = document.getElementById("lb-project-rename-toggle");
+    var renameCancel = document.getElementById("lb-project-rename-cancel");
     var renameForm = document.getElementById("lb-project-rename-form");
     var renameInput = document.getElementById("lb-project-rename-input");
+
+    function setRenaming(active) {
+      if (titleEl) titleEl.hidden = active;
+      if (actionsEl) actionsEl.hidden = active;
+      if (renameForm) renameForm.hidden = !active;
+      if (active && renameInput) {
+        renameInput.focus();
+        renameInput.select();
+      }
+    }
+
+    if (renameToggle) {
+      renameToggle.addEventListener("click", function () { setRenaming(true); });
+    }
+    if (renameCancel) {
+      renameCancel.addEventListener("click", function () { setRenaming(false); });
+    }
+    if (renameInput) {
+      renameInput.addEventListener("keydown", function (ev) {
+        if (ev.key === "Escape") { setRenaming(false); }
+      });
+    }
     if (renameForm && renameInput) {
       renameForm.addEventListener("submit", function (ev) {
         ev.preventDefault();
@@ -343,12 +377,16 @@
             chunks.forEach(function (c, idx) {
               var item = document.createElement("button");
               item.type = "button";
-              item.className = "lb-viewer-chunk-btn";
+              item.className = "lb-viewer-chunk-btn" + (idx === 0 ? " is-active" : "");
               var label = "#" + (idx + 1);
               if (c.page) label += " p." + c.page;
               if (c.heading_path) label += " [" + c.heading_path + "]";
               item.textContent = label + " — " + (c.preview || "");
               item.addEventListener("click", function () {
+                viewerChunks.querySelectorAll(".lb-viewer-chunk-btn").forEach(function (el) {
+                  el.classList.remove("is-active");
+                });
+                item.classList.add("is-active");
                 loadChunkDetail(sid, c.id);
               });
               viewerChunks.appendChild(item);

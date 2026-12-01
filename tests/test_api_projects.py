@@ -140,3 +140,16 @@ def test_projects_crud_and_tenant_isolation_over_http(client):
     assert deleted.status_code == 200
     assert deleted.json() == {"deleted": True, "id": pid}
     assert client.get(f"/api/projects/{pid}").status_code == 404
+
+
+def test_project_create_form_redirects_to_new_project(client):
+    csrf = _login(client, "alice", "alice-pass")
+    res = client.post(
+        "/api/projects",
+        data={"name": "Direct Redirect Project", "csrf_token": csrf},
+        follow_redirects=False,
+    )
+    assert res.status_code == 303
+    projects = client.get("/api/projects").json()
+    assert len(projects) == 1
+    assert res.headers["location"] == f"/projects/{projects[0]['id']}"
