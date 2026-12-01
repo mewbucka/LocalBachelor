@@ -46,6 +46,15 @@ from app.i18n import request_locale, translate
 from app.models import User
 from app.repositories.projects import ProjectRepository
 from app.repositories.users import AdminGuardViolation, UserRepository
+from app.services.prompts import (
+    PROMPT_MODES,
+    PROTECTED_PLACEHOLDERS,
+    PromptValidationError,
+    ResolvedPromptTemplate,
+    reset_system_prompt,
+    resolve_system_prompt,
+    save_system_prompt,
+)
 
 router = APIRouter(tags=["admin"])
 
@@ -97,6 +106,16 @@ def _user_dict(user: User) -> dict[str, object]:
     }
 
 
+def _prompt_dict(item: ResolvedPromptTemplate) -> dict[str, object]:
+    return {
+        "mode": item.mode,
+        "template": item.template,
+        "version": item.version,
+        "is_custom": item.is_custom,
+        "protected_placeholders": list(PROTECTED_PLACEHOLDERS),
+    }
+
+
 def _render_admin(
     request: Request,
     db: Session,
@@ -105,7 +124,7 @@ def _render_admin(
     error: str | None = None,
     status_code: int = 200,
 ) -> HTMLResponse:
-    """Render the admin page (in the request's locale) with the account list.
+    """Render the admin page (in the request's locale) with the account list and prompt editor.
 
     ``error`` is a catalog-key suffix (``username``, ``password_too_short``,
     ``username_taken``, ``last_admin``) shown as a localized banner; the page
@@ -113,8 +132,11 @@ def _render_admin(
     submission.
     """
     users = UserRepository(db, admin.id).list_all_admin()
+    prompts = [_prompt_dict(resolve_system_prompt(db, mode)) for mode in PROMPT_MODES]
     context: dict[str, object] = {
         "users": users,
+        "prompts": prompts,
+        "protected_placeholders": list(PROTECTED_PLACEHOLDERS),
         "is_admin": True,
         "sidebar_projects": ProjectRepository(db, admin.id).list(),
     }
@@ -284,3 +306,60 @@ async def update_user(
             raise HTTPException(404, detail=translate("error.not_found", request_locale(request)))
     user = repo.get_admin(user_id)
     return JSONResponse(status_code=200, content=_user_dict(user) if user else {"id": user_id})
+
+
+# -- System prompt template editor API (admin only, roadmap 5.6) -------------
+
+
+class UpdatePromptPayload(BaseModel):
+    template: str
+
+
+@router.get("/api/admin/prompts")
+def list_admin_prompts(
+    db: Session = Depends(get_db),
+    _admin: User = Depends(get_admin_user),
+) -> list[dict[str, object]]:
+    """Return active English system prompt templates and protected placeholders (admin only)."""
+    return [_prompt_dict(resolve_system_prompt(db, mode)) for mode in PROMPT_MODES]
+
+
+@router.put("/api/admin/prompts/{mode}")
+def update_admin_prompt(
+    mode: str,
+    body: UpdatePromptPayload,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(get_admin_user),
+) -> dict[str, object]:
+    """Validate protected placeholders and save a custom system prompt template (admin only)."""
+    locale = request_locale(request)
+    if mode not in PROMPT_MODES:
+        raise HTTPException(404, detail=translate("error.not_found", locale))
+    try:
+        saved = save_system_prompt(db, admin=admin, mode=mode, template=body.template)
+    except PromptValidationError as exc:
+        if exc.code == "missing_placeholders":
+            base_msg = translate("admin.prompts.error.missing_placeholders", locale)
+            missing = ", ".join(exc.missing_placeholders)
+            raise HTTPException(422, detail=f"{base_msg}: {missing}") from None
+        raise HTTPException(
+            422, detail=translate("admin.prompts.error.empty", locale)
+        ) from None
+    db.commit()
+    return _prompt_dict(saved)
+
+
+@router.post("/api/admin/prompts/{mode}/reset")
+def reset_admin_prompt(
+    mode: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(get_admin_user),
+) -> dict[str, object]:
+    """Restore the built-in English default system prompt template for ``mode`` (admin only)."""
+    if mode not in PROMPT_MODES:
+        raise HTTPException(404, detail=translate("error.not_found", request_locale(request)))
+    restored = reset_system_prompt(db, admin=admin, mode=mode)
+    db.commit()
+    return _prompt_dict(restored)

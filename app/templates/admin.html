@@ -99,5 +99,107 @@
       </table>
     </div>
   </section>
+
+  {# system prompt template editor (roadmap 5.6, admin only) #}
+  <section class="form-card lb-admin-prompts" id="lb-admin-prompts">
+    <h2>{{ _("admin.prompts.title") }}</h2>
+    <p class="lb-settings-hint">{{ _("admin.prompts.hint") }}</p>
+    <p class="lb-admin-prompt-placeholders">
+      <span>{{ _("admin.prompts.required_placeholders") }}:</span>
+      {% for ph in protected_placeholders %}
+      <code>{{ ph }}</code>
+      {% endfor %}
+    </p>
+    <div class="lb-prompt-list">
+      {% for item in prompts %}
+      <form class="lb-prompt-card" data-prompt-mode="{{ item.mode }}">
+        <div class="lb-prompt-card-head">
+          <strong class="lb-prompt-mode-title">{{ _("chat.mode." ~ item.mode) }}</strong>
+          <span class="lb-setting-badge {% if item.is_custom %}lb-source-own{% else %}lb-source-code_default{% endif %}">
+            {{ _("admin.prompts.custom") if item.is_custom else _("admin.prompts.default") }}
+          </span>
+          <span class="lb-setting-badge">v{{ item.version }}</span>
+        </div>
+        <textarea class="lb-prompt-textarea"
+                  name="template"
+                  rows="10"
+                  aria-label="{{ _('chat.mode.' ~ item.mode) }}"
+                  required>{{ item.template }}</textarea>
+        <div class="lb-note-form-actions">
+          <button type="submit" class="lb-btn lb-btn-primary lb-btn-compact">{{ _("admin.prompts.save") }}</button>
+          <button type="button" class="lb-btn lb-btn-subtle lb-btn-compact lb-prompt-reset-btn" data-reset-mode="{{ item.mode }}">
+            {{ _("admin.prompts.reset") }}
+          </button>
+          <span class="lb-settings-status lb-prompt-status" role="status" aria-live="polite"></span>
+        </div>
+      </form>
+      {% endfor %}
+    </div>
+  </section>
 </div>
+
+<script>
+  (function () {
+    var root = document.getElementById("lb-admin-prompts");
+    if (!root) return;
+
+    function setCardStatus(card, msg, state) {
+      var el = card.querySelector(".lb-prompt-status");
+      if (!el) return;
+      el.textContent = msg || "";
+      el.className = "lb-settings-status lb-prompt-status" + (state ? " lb-status-" + state : "");
+    }
+
+    root.querySelectorAll(".lb-prompt-card").forEach(function (form) {
+      var mode = form.dataset.promptMode;
+      var textarea = form.querySelector(".lb-prompt-textarea");
+      var resetBtn = form.querySelector(".lb-prompt-reset-btn");
+
+      form.addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        setCardStatus(form, window._("settings.saving"), "");
+        fetch("/api/admin/prompts/" + encodeURIComponent(mode), {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": window._csrfToken()
+          },
+          body: JSON.stringify({ template: textarea.value })
+        })
+          .then(function (res) {
+            return res.json().catch(function () { return {}; }).then(function (data) {
+              return { ok: res.ok, data: data };
+            });
+          })
+          .then(function (result) {
+            if (result.ok) {
+              setCardStatus(form, window._("admin.prompts.saved"), "ok");
+              window.location.reload();
+            } else {
+              setCardStatus(
+                form,
+                (result.data && result.data.detail) || window._("admin.prompts.error.save"),
+                "error"
+              );
+            }
+          })
+          .catch(function () {
+            setCardStatus(form, window._("admin.prompts.error.save"), "error");
+          });
+      });
+
+      if (resetBtn) {
+        resetBtn.addEventListener("click", function () {
+          if (!window.confirm(window._("admin.prompts.reset_confirm"))) return;
+          fetch("/api/admin/prompts/" + encodeURIComponent(mode) + "/reset", {
+            method: "POST",
+            headers: { "X-CSRF-Token": window._csrfToken() }
+          }).then(function (res) {
+            if (res.ok) window.location.reload();
+          });
+        });
+      }
+    });
+  })();
+</script>
 {% endblock %}

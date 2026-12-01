@@ -225,5 +225,17 @@
   "notes.context_hint": "Enable \"Notes as context\" in project chat to include your project notes in a prompt.",
   "notes.error.title": "Note title must be 1–200 characters",
   "notes.error.content": "Note content cannot be empty",
-  "notes.error.save": "Could not save note"
+  "notes.error.save": "Could not save note",
+  "admin.prompts.title": "System prompt templates",
+  "admin.prompts.hint": "System prompt templates are kept in English; the model is instructed to reply in the user's message language. Protected placeholders must remain intact.",
+  "admin.prompts.required_placeholders": "Required placeholders",
+  "admin.prompts.custom": "Custom",
+  "admin.prompts.default": "Default",
+  "admin.prompts.save": "Save template",
+  "admin.prompts.saved": "Template saved",
+  "admin.prompts.reset": "Reset to default",
+  "admin.prompts.reset_confirm": "Restore the built-in default English system prompt for this mode?",
+  "admin.prompts.error.empty": "System prompt template cannot be empty",
+  "admin.prompts.error.missing_placeholders": "Template is missing required placeholders",
+  "admin.prompts.error.save": "Failed to save system prompt template"
 }

@@ -204,7 +204,7 @@ Tasks marked (post-MVP) may land after.
       invalid-citation styling.
 - [x] 5.5 Notes: save answers with citations; Notes tab; notes-as-context
       toggle.
-- [ ] 5.6 System prompt editor (admin) with placeholder validation.
+- [x] 5.6 System prompt editor (admin) with placeholder validation.
 - [ ] 5.7 Grounding + abstention eval tiers wired into eval runner.
 - [ ] 5.8 Docs sync.
 
