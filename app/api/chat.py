@@ -15,7 +15,12 @@ from app.models import Conversation, Message, User
 from app.repositories.conversations import ConversationRepository
 from app.repositories.messages import MessageRepository, decode_json_field
 from app.repositories.projects import ProjectRepository
-from app.services.chat import DEFAULT_TEMPERATURE, prepare_chat_turn, stream_chat_turn
+from app.services.chat import (
+    DEFAULT_TEMPERATURE,
+    prepare_chat_turn,
+    split_think_tags,
+    stream_chat_turn,
+)
 from app.services.prompts import VALID_CHAT_MODES
 
 router = APIRouter(tags=["chat"])
@@ -94,11 +99,21 @@ def serialize_message(msg: Message) -> dict[str, object]:
                         "marker": item.get("marker"),
                     }
                 )
+    reasoning: str | None = None
+    content = msg.content
+    if isinstance(provenance, dict) and isinstance(provenance.get("reasoning"), str):
+        reasoning = provenance["reasoning"].strip() or None
+    elif msg.role == "assistant":
+        extracted_reasoning, cleaned_content = split_think_tags(content)
+        if extracted_reasoning:
+            reasoning = extracted_reasoning
+            content = cleaned_content
     return {
         "id": msg.id,
         "conversation_id": msg.conversation_id,
         "role": msg.role,
-        "content": msg.content,
+        "content": content,
+        "reasoning": reasoning,
         "mode": msg.mode,
         "citations": citations if isinstance(citations, list) else [],
         "sources": used_sources,

@@ -192,6 +192,46 @@ def test_stream_sends_bearer_token_when_api_key_set():
     assert events[0].delta == "ok"
 
 
+def test_stream_emits_reasoning_content_events():
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return _sse_response(
+            "data: "
+            + json.dumps(
+                {
+                    "model": "qwen3-think",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"reasoning_content": "Let me check [S1]."},
+                            "finish_reason": None,
+                        }
+                    ],
+                }
+            ),
+            "data: "
+            + json.dumps(
+                {
+                    "model": "qwen3-think",
+                    "choices": [
+                        {"index": 0, "delta": {"content": "Answer."}, "finish_reason": "stop"}
+                    ],
+                }
+            ),
+            "data: [DONE]",
+        )
+
+    provider = OpenAICompatibleChatProvider(
+        "http://127.0.0.1:8080/v1",
+        "qwen3-think",
+        transport=httpx.MockTransport(handler),
+    )
+    events = _run(_collect(provider, [ChatMessage(role="user", content="hi")]))
+    assert [(e.type, e.delta) for e in events if e.type != "finish"] == [
+        ("reasoning", "Let me check [S1]."),
+        ("token", "Answer."),
+    ]
+
+
 # -- stream error / timeout paths --------------------------------------------
 
 

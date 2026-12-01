@@ -9,7 +9,7 @@ from typing import Literal, Protocol, runtime_checkable
 from app.providers.common import ConnectionStatus
 
 ChatRole = Literal["system", "user", "assistant"]
-StreamEventType = Literal["token", "finish"]
+StreamEventType = Literal["token", "reasoning", "finish"]
 
 
 @dataclass(frozen=True)

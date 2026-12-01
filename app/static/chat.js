@@ -1,14 +1,23 @@
 /* LocalBachelor — Grounded & Assisted Streaming Chat UI (roadmap 5.4, 5.5).
    Dependency-free vanilla JS (no Node build). Renders safe Markdown, streams
-   SSE events (token -> citations -> done | error), re-renders provisional
-   [S<n>]/[W<n>] markers into clickable validated pills or flagged invalid
-   badges, and links directly to the right-pane document chunk viewer. */
+   SSE events (reasoning -> token -> citations -> done | error), supports both
+   reasoning_content and <think>...</think> blocks inside a smooth collapsible
+   accordion, re-renders provisional [S<n>]/[W<n>] markers into clickable
+   validated pills or flagged invalid badges, and links directly to the
+   right-pane document chunk viewer. */
 
 (function () {
   "use strict";
 
   var MARKER_GROUP_RE = /\[([SW]\d+(?:\s*[,;]\s*[SW]\d+)*)\]/g;
   var SINGLE_MARKER_RE = /[SW]\d+/g;
+  var THINK_BLOCK_RE = /<think>([\s\S]*?)(?:<\/think>|$)/gi;
+
+  function prefersReducedMotion() {
+    return Boolean(
+      window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    );
+  }
 
   function escapeHtml(text) {
     return String(text)
@@ -17,6 +26,22 @@
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
+  }
+
+  function extractThinkTags(rawText) {
+    var text = String(rawText || "");
+    if (text.toLowerCase().indexOf("<think>") === -1) {
+      return { reasoning: "", answer: text };
+    }
+    var parts = [];
+    var answer = text.replace(THINK_BLOCK_RE, function (_m, inner) {
+      if (inner && inner.trim()) parts.push(inner.trim());
+      return "";
+    });
+    return {
+      reasoning: parts.join("\n\n").trim(),
+      answer: answer.replace(/^\s+/, "")
+    };
   }
 
   function buildCitationPillHtml(marker, citMap, provisional) {
@@ -200,6 +225,31 @@
     return window._("chat.mode.sources_only");
   }
 
+  function formatSeconds(ms) {
+    var sec = Math.max(0.1, ms / 1000);
+    var suffix = window._("chat.time_sec_suffix");
+    return (sec < 10 ? sec.toFixed(1) : Math.round(sec).toString()) + suffix;
+  }
+
+  function createChevronSvg() {
+    var ns = "http://www.w3.org/2000/svg";
+    var svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("class", "lb-reasoning-chevron");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("width", "14");
+    svg.setAttribute("height", "14");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("fill", "none");
+    var path = document.createElementNS(ns, "path");
+    path.setAttribute("d", "M4.5 6.25L8 9.75l3.5-3.5");
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "1.5");
+    path.setAttribute("stroke-linecap", "round");
+    path.setAttribute("stroke-linejoin", "round");
+    svg.appendChild(path);
+    return svg;
+  }
+
   function initChatWorkspace() {
     var root = document.getElementById("lb-chat-workspace");
     if (!root) return;
@@ -210,6 +260,7 @@
       : null;
     var activeMode = "sources_only";
 
+    var scrollEl = document.getElementById("lb-chat-scroll") || document.getElementById("lb-chat-thread");
     var threadEl = document.getElementById("lb-chat-thread");
     var emptyEl = document.getElementById("lb-chat-empty");
     var formEl = document.getElementById("lb-chat-form");
@@ -228,6 +279,27 @@
         initialMessages = JSON.parse(initialDataNode.textContent || "[]");
       } catch (_e) {
         initialMessages = [];
+      }
+    }
+
+    function isNearBottom() {
+      if (!scrollEl) return true;
+      var distance = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
+      return distance < 120;
+    }
+
+    function scrollToBottom(opts) {
+      if (!scrollEl) return;
+      var force = Boolean(opts && opts.force);
+      var smooth = Boolean(opts && opts.smooth) && !prefersReducedMotion();
+      if (!force && !isNearBottom()) return;
+      if (typeof scrollEl.scrollTo === "function") {
+        scrollEl.scrollTo({
+          top: scrollEl.scrollHeight,
+          behavior: smooth ? "smooth" : "auto"
+        });
+      } else {
+        scrollEl.scrollTop = scrollEl.scrollHeight;
       }
     }
 
@@ -282,11 +354,117 @@
       bindCitationClicks(footerEl);
     }
 
+    function createReasoningBlock(initialReasoning, opts) {
+      var isThinking = Boolean(opts && opts.thinking);
+      var block = document.createElement("div");
+      block.className = "lb-reasoning-block" + (isThinking ? " is-thinking" : "");
+      block.dataset.open = "false";
+      block.hidden = !initialReasoning && !isThinking;
+
+      var toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "lb-reasoning-toggle";
+      toggle.setAttribute("aria-expanded", "false");
+
+      var spinner = document.createElement("span");
+      spinner.className = "lb-thinking-dot";
+      spinner.setAttribute("aria-hidden", "true");
+      toggle.appendChild(spinner);
+
+      var labelEl = document.createElement("span");
+      labelEl.className = "lb-reasoning-label";
+      labelEl.textContent = isThinking
+        ? window._("chat.thinking")
+        : window._("chat.reasoning.title");
+      toggle.appendChild(labelEl);
+
+      var metaEl = document.createElement("span");
+      metaEl.className = "lb-reasoning-meta";
+      metaEl.hidden = true;
+      toggle.appendChild(metaEl);
+
+      toggle.appendChild(createChevronSvg());
+
+      var collapse = document.createElement("div");
+      collapse.className = "lb-reasoning-collapse";
+
+      var inner = document.createElement("div");
+      inner.className = "lb-reasoning-inner";
+
+      var contentEl = document.createElement("div");
+      contentEl.className = "lb-reasoning-content";
+      if (initialReasoning) {
+        contentEl.textContent = initialReasoning;
+      }
+
+      inner.appendChild(contentEl);
+      collapse.appendChild(inner);
+      block.appendChild(toggle);
+      block.appendChild(collapse);
+
+      var userToggled = false;
+      function setOpen(open) {
+        block.dataset.open = open ? "true" : "false";
+        toggle.setAttribute("aria-expanded", open ? "true" : "false");
+        toggle.title = open ? window._("chat.reasoning.hide") : window._("chat.reasoning.show");
+      }
+      setOpen(false);
+
+      toggle.addEventListener("click", function () {
+        userToggled = true;
+        setOpen(block.dataset.open !== "true");
+      });
+
+      return {
+        el: block,
+        toggle: toggle,
+        labelEl: labelEl,
+        metaEl: metaEl,
+        contentEl: contentEl,
+        setOpen: setOpen,
+        wasUserToggled: function () { return userToggled; }
+      };
+    }
+
+    function createThinkingIndicator(mode) {
+      var wrap = document.createElement("div");
+      wrap.className = "lb-thinking-indicator";
+      wrap.setAttribute("role", "status");
+      wrap.setAttribute("aria-live", "polite");
+
+      var ring = document.createElement("span");
+      ring.className = "lb-thinking-spinner";
+      ring.setAttribute("aria-hidden", "true");
+      wrap.appendChild(ring);
+
+      var textEl = document.createElement("span");
+      textEl.className = "lb-thinking-shimmer";
+      textEl.textContent =
+        mode === "sources_only"
+          ? window._("chat.analyzing_sources")
+          : window._("chat.thinking");
+      wrap.appendChild(textEl);
+
+      var timerEl = document.createElement("span");
+      timerEl.className = "lb-thinking-timer";
+      timerEl.textContent = "";
+      wrap.appendChild(timerEl);
+
+      return {
+        el: wrap,
+        textEl: textEl,
+        timerEl: timerEl
+      };
+    }
+
     function createMessageElement(msg, opts) {
       var provisional = Boolean(opts && opts.provisional);
+      var animate = Boolean(opts && opts.animate);
       var article = document.createElement("article");
       article.className =
-        "lb-chat-msg " + (msg.role === "user" ? "lb-chat-msg-user" : "lb-chat-msg-assistant");
+        "lb-chat-msg " +
+        (msg.role === "user" ? "lb-chat-msg-user" : "lb-chat-msg-assistant") +
+        (animate ? " lb-msg-enter" : "");
       if (msg.id) article.dataset.messageId = String(msg.id);
 
       var head = document.createElement("div");
@@ -321,12 +499,34 @@
 
       article.appendChild(head);
 
+      // Extract reasoning from either msg.reasoning or inline <think> tags.
+      var reasoningText = typeof msg.reasoning === "string" ? msg.reasoning.trim() : "";
+      var answerText = msg.content || "";
+      if (msg.role === "assistant" && !reasoningText && answerText) {
+        var split = extractThinkTags(answerText);
+        if (split.reasoning) {
+          reasoningText = split.reasoning;
+          answerText = split.answer;
+        }
+      }
+
+      var thinkingNodes = null;
+      var reasoningNodes = null;
+      if (msg.role === "assistant") {
+        if (provisional) {
+          thinkingNodes = createThinkingIndicator(msg.mode || "sources_only");
+          article.appendChild(thinkingNodes.el);
+        }
+        reasoningNodes = createReasoningBlock(reasoningText, { thinking: false });
+        article.appendChild(reasoningNodes.el);
+      }
+
       var body = document.createElement("div");
       body.className = "lb-chat-body";
       if (msg.role === "user") {
-        body.textContent = msg.content || "";
+        body.textContent = answerText;
       } else {
-        body.innerHTML = renderMarkdown(msg.content || "", msg.citations || [], provisional);
+        body.innerHTML = renderMarkdown(answerText, msg.citations || [], provisional);
         bindCitationClicks(body);
       }
       article.appendChild(body);
@@ -349,7 +549,9 @@
         body: body,
         footer: footer,
         warnBadge: warnBadge,
-        actionsWrap: actionsWrap
+        actionsWrap: actionsWrap,
+        thinkingNodes: thinkingNodes,
+        reasoningNodes: reasoningNodes
       };
     }
 
@@ -396,10 +598,10 @@
       }
       if (emptyEl) emptyEl.hidden = true;
       messages.forEach(function (m) {
-        var rendered = createMessageElement(m, { provisional: false });
+        var rendered = createMessageElement(m, { provisional: false, animate: false });
         threadEl.appendChild(rendered.el);
       });
-      threadEl.scrollTop = threadEl.scrollHeight;
+      scrollToBottom({ force: true, smooth: false });
     }
 
     function setMode(mode) {
@@ -445,6 +647,7 @@
       );
       if (existing) {
         existing.textContent = title;
+        existing.title = title;
         existing.setAttribute("aria-pressed", "true");
         return;
       }
@@ -457,6 +660,7 @@
       btn.dataset.conversationId = String(convId);
       btn.setAttribute("aria-pressed", "true");
       btn.textContent = title;
+      btn.title = title;
       btn.addEventListener("click", function () {
         selectConversation(convId);
       });
@@ -481,25 +685,39 @@
     if (deleteConvBtn) {
       deleteConvBtn.addEventListener("click", function () {
         if (!activeConversationId) return;
-        if (!window.confirm(window._("chat.delete_confirm"))) return;
         var deletingId = activeConversationId;
-        fetch("/api/conversations/" + encodeURIComponent(deletingId), {
-          method: "DELETE",
-          headers: { "X-CSRF-Token": window._csrfToken() }
-        }).then(function (res) {
-          if (!res.ok) return;
-          if (convListEl) {
-            var pill = convListEl.querySelector(
-              '.lb-conv-pill[data-conversation-id="' + deletingId + '"]'
-            );
-            if (pill) pill.remove();
-            var nextPill = convListEl.querySelector(".lb-conv-pill");
-            if (nextPill) {
-              selectConversation(Number(nextPill.dataset.conversationId));
-            } else {
-              selectConversation(null);
+        var activePill = convListEl
+          ? convListEl.querySelector('.lb-conv-pill[data-conversation-id="' + deletingId + '"]')
+          : null;
+        var confirmPromise =
+          typeof window.lbConfirm === "function"
+            ? window.lbConfirm({
+                title: window._("chat.delete_conversation"),
+                message: window._("chat.delete_confirm"),
+                targetName: activePill ? activePill.textContent : "",
+                confirmLabel: window._("chat.delete_conversation")
+              })
+            : Promise.resolve(window.confirm(window._("chat.delete_confirm")));
+        confirmPromise.then(function (confirmed) {
+          if (!confirmed) return;
+          fetch("/api/conversations/" + encodeURIComponent(deletingId), {
+            method: "DELETE",
+            headers: { "X-CSRF-Token": window._csrfToken() }
+          }).then(function (res) {
+            if (!res.ok) return;
+            if (convListEl) {
+              var pill = convListEl.querySelector(
+                '.lb-conv-pill[data-conversation-id="' + deletingId + '"]'
+              );
+              if (pill) pill.remove();
+              var nextPill = convListEl.querySelector(".lb-conv-pill");
+              if (nextPill) {
+                selectConversation(Number(nextPill.dataset.conversationId));
+              } else {
+                selectConversation(null);
+              }
             }
-          }
+          });
         });
       });
     }
@@ -508,23 +726,63 @@
       if (!text.trim()) return;
       if (sendBtn) sendBtn.disabled = true;
       if (inputEl) inputEl.disabled = true;
-      setStatus(window._("chat.sending"), "");
+      setStatus("", "");
 
       if (emptyEl) emptyEl.hidden = true;
       var userMsg = { role: "user", content: text, mode: activeMode };
-      threadEl.appendChild(createMessageElement(userMsg, { provisional: false }).el);
+      threadEl.appendChild(createMessageElement(userMsg, { provisional: false, animate: true }).el);
 
       var assistantState = {
         id: null,
         role: "assistant",
         content: "",
+        reasoning: "",
         mode: activeMode,
         citations: [],
         sources: []
       };
-      var assistantNodes = createMessageElement(assistantState, { provisional: true });
+      var assistantNodes = createMessageElement(assistantState, { provisional: true, animate: true });
       threadEl.appendChild(assistantNodes.el);
-      threadEl.scrollTop = threadEl.scrollHeight;
+      scrollToBottom({ force: true, smooth: true });
+
+      var startedAt = Date.now();
+      var reasoningFinished = false;
+      var timerHandle = window.setInterval(function () {
+        var elapsed = Date.now() - startedAt;
+        var label = formatSeconds(elapsed);
+        if (assistantNodes.thinkingNodes && !assistantNodes.thinkingNodes.el.hidden) {
+          assistantNodes.thinkingNodes.timerEl.textContent = label;
+        }
+        if (
+          assistantNodes.reasoningNodes &&
+          !assistantNodes.reasoningNodes.el.hidden &&
+          !reasoningFinished
+        ) {
+          assistantNodes.reasoningNodes.metaEl.textContent = label;
+          assistantNodes.reasoningNodes.metaEl.hidden = false;
+        }
+      }, 200);
+
+      function stopThinkingPhase(finalizing) {
+        if (assistantNodes.thinkingNodes) {
+          assistantNodes.thinkingNodes.el.hidden = true;
+        }
+        if (assistantNodes.reasoningNodes && !reasoningFinished && assistantState.reasoning) {
+          reasoningFinished = true;
+          var elapsed = Date.now() - startedAt;
+          assistantNodes.reasoningNodes.el.classList.remove("is-thinking");
+          assistantNodes.reasoningNodes.labelEl.textContent = window._("chat.reasoning.title");
+          assistantNodes.reasoningNodes.metaEl.textContent = formatSeconds(elapsed);
+          assistantNodes.reasoningNodes.metaEl.hidden = false;
+          if (!assistantNodes.reasoningNodes.wasUserToggled()) {
+            assistantNodes.reasoningNodes.setOpen(false);
+          }
+        }
+        if (finalizing && timerHandle) {
+          window.clearInterval(timerHandle);
+          timerHandle = null;
+        }
+      }
 
       try {
         var payload = {
@@ -579,23 +837,58 @@
             if (!dataLines.length) continue;
             var evData = JSON.parse(dataLines.join("\n"));
 
-            if (evName === "token") {
+            if (evName === "reasoning") {
+              assistantState.reasoning += evData.delta || "";
+              if (assistantNodes.thinkingNodes) {
+                assistantNodes.thinkingNodes.el.hidden = true;
+              }
+              if (assistantNodes.reasoningNodes) {
+                assistantNodes.reasoningNodes.el.hidden = false;
+                assistantNodes.reasoningNodes.el.classList.add("is-thinking");
+                assistantNodes.reasoningNodes.labelEl.textContent = window._("chat.thinking");
+                assistantNodes.reasoningNodes.contentEl.textContent = assistantState.reasoning;
+              }
+              scrollToBottom({ force: false, smooth: false });
+            } else if (evName === "token") {
+              stopThinkingPhase(false);
               assistantState.content += evData.delta || "";
+              var parsedLive = extractThinkTags(assistantState.content);
+              if (parsedLive.reasoning && assistantNodes.reasoningNodes) {
+                var merged = assistantState.reasoning
+                  ? assistantState.reasoning + "\n" + parsedLive.reasoning
+                  : parsedLive.reasoning;
+                assistantNodes.reasoningNodes.el.hidden = false;
+                assistantNodes.reasoningNodes.contentEl.textContent = merged;
+              }
               assistantNodes.body.innerHTML = renderMarkdown(
-                assistantState.content,
+                parsedLive.answer,
                 [],
                 true
               );
-              threadEl.scrollTop = threadEl.scrollHeight;
+              scrollToBottom({ force: false, smooth: false });
             } else if (evName === "citations") {
+              stopThinkingPhase(true);
               assistantState.id = evData.message_id || null;
               assistantState.citations = evData.citations || [];
               assistantState.sources = evData.sources || [];
               assistantNodes.el.dataset.messageId = assistantState.id
                 ? String(assistantState.id)
                 : "";
+              var parsedFinal = extractThinkTags(assistantState.content);
+              if (parsedFinal.reasoning && assistantNodes.reasoningNodes) {
+                var mergedFinal = assistantState.reasoning
+                  ? assistantState.reasoning + "\n" + parsedFinal.reasoning
+                  : parsedFinal.reasoning;
+                assistantNodes.reasoningNodes.el.hidden = false;
+                assistantNodes.reasoningNodes.contentEl.textContent = mergedFinal;
+                assistantNodes.reasoningNodes.el.classList.remove("is-thinking");
+                assistantNodes.reasoningNodes.labelEl.textContent = window._("chat.reasoning.title");
+                if (!assistantNodes.reasoningNodes.wasUserToggled()) {
+                  assistantNodes.reasoningNodes.setOpen(false);
+                }
+              }
               assistantNodes.body.innerHTML = renderMarkdown(
-                assistantState.content,
+                parsedFinal.answer,
                 assistantState.citations,
                 false
               );
@@ -603,7 +896,9 @@
               renderUsedSources(assistantNodes.footer, assistantState.sources);
               assistantNodes.warnBadge.hidden = !Boolean(evData.has_invalid);
               attachSaveAnswerButton(assistantNodes.actionsWrap, assistantState);
+              scrollToBottom({ force: false, smooth: true });
             } else if (evName === "done") {
+              stopThinkingPhase(true);
               if (evData.conversation_id) {
                 activeConversationId = Number(evData.conversation_id);
                 root.dataset.conversationId = String(activeConversationId);
@@ -615,15 +910,21 @@
               }
               setStatus("", "");
             } else if (evName === "error") {
+              stopThinkingPhase(true);
               assistantNodes.el.remove();
               setStatus(evData.detail || window._("chat.error.provider_failed"), "error");
             }
           }
         }
       } catch (_err) {
+        stopThinkingPhase(true);
         assistantNodes.el.remove();
         setStatus(window._("chat.error.provider_failed"), "error");
       } finally {
+        if (timerHandle) {
+          window.clearInterval(timerHandle);
+          timerHandle = null;
+        }
         if (sendBtn) sendBtn.disabled = false;
         if (inputEl) {
           inputEl.disabled = false;

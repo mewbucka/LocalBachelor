@@ -34,13 +34,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}{{ _("app.name") }}{% endblock %}</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="shortcut icon" href="/static/favicon.svg">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
   {% set locale = jinja_locale() %}
   <header class="lb-header">
     <a class="lb-name" href="/">
-      <span class="lb-brand-mark" aria-hidden="true">L</span>
+      <img class="lb-brand-mark" src="/static/favicon.svg" alt="" width="28" height="28" aria-hidden="true">
       <span class="lb-brand-text">{{ _("app.name") }}</span>
     </a>
     <div class="lb-header-actions">
@@ -179,17 +181,28 @@
             <span class="lb-sidebar-heading">{{ _('nav.label.projects') }}</span>
             {% set _projects = sidebar_projects|default([]) %}
             {% if _projects %}
-            <ul class="lb-project-list" id="lb-project-list">
+            <ul class="lb-project-list" id="lb-project-list" data-active-project-id="{{ active_project_id|default('') }}">
               {% for proj in _projects %}
-              <li class="lb-project-item">
+              <li class="lb-project-item{% if active_project_id|default(none) == proj.id %} is-active{% endif %}" data-project-id="{{ proj.id }}">
                 <a class="lb-nav-item lb-nav-link{% if active_project_id|default(none) == proj.id %} lb-nav-active{% endif %}"
                    href="/projects/{{ proj.id }}"
                    title="{{ proj.name }}"><span class="lb-nav-label-truncate">{{ proj.name }}</span></a>
+                <button type="button"
+                        class="lb-project-delete-icon"
+                        data-project-id="{{ proj.id }}"
+                        data-project-name="{{ proj.name }}"
+                        aria-label="{{ _('projects.delete_title') }}"
+                        title="{{ _('projects.delete_title') }}">
+                  <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none">
+                    <path d="M2.75 4.25h10.5M6 4.25V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.25m1.5 0-.55 8.1a1.5 1.5 0 0 1-1.5 1.4H6.55a1.5 1.5 0 0 1-1.5-1.4L4.5 4.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                </button>
               </li>
               {% endfor %}
             </ul>
+            <span class="lb-nav-hint" id="lb-project-empty-hint" hidden>{{ _('projects.empty') }}</span>
             {% else %}
-            <span class="lb-nav-hint">{{ _('projects.empty') }}</span>
+            <span class="lb-nav-hint" id="lb-project-empty-hint">{{ _('projects.empty') }}</span>
             {% endif %}
           </div>
           <script>
@@ -263,7 +276,7 @@
         {% endif %}
       </nav>
     </aside>
-    <main class="lb-main">
+    <main class="lb-main{% block main_class %}{% endblock %}">
       {% block content %}
       <div class="lb-empty">
         <h2>{{ _('home.empty_title') }}</h2>
@@ -271,7 +284,7 @@
       </div>
       {% endblock %}
     </main>
-    <aside class="lb-context">
+    <aside class="lb-context{% block context_class %}{% endblock %}">
       {% block context %}
       <div class="lb-empty">
         <h2>{{ _('context.no_conversation') }}</h2>
@@ -279,6 +292,20 @@
       {% endblock %}
     </aside>
   </div>
+
+  {% if request.state.session_user_id %}
+  <dialog class="lb-dialog" id="lb-confirm-dialog" aria-labelledby="lb-confirm-title" aria-describedby="lb-confirm-message">
+    <div class="lb-dialog-card">
+      <h2 class="lb-dialog-title" id="lb-confirm-title">{{ _("projects.delete_title") }}</h2>
+      <p class="lb-dialog-message" id="lb-confirm-message">{{ _("projects.delete_confirm") }}</p>
+      <p class="lb-dialog-target" id="lb-confirm-target" hidden></p>
+      <div class="lb-dialog-actions">
+        <button type="button" class="lb-btn lb-btn-subtle" id="lb-confirm-cancel">{{ _("ui.cancel") }}</button>
+        <button type="button" class="lb-btn lb-btn-danger lb-btn-danger-solid" id="lb-confirm-ok">{{ _("projects.delete") }}</button>
+      </div>
+    </div>
+  </dialog>
+  {% endif %}
 
   <script type="application/json" id="i18n-catalog">{{ i18n_catalog_json()|safe }}</script>
   <script>
@@ -300,6 +327,134 @@
         var m = document.cookie.match(/(?:^|; )lb_csrf=([^;]+)/);
         return m ? m[1] : "";
       };
+
+      // Reusable Ink-styled confirmation dialog (returns Promise<boolean>).
+      window.lbConfirm = function (opts) {
+        var dialog = document.getElementById("lb-confirm-dialog");
+        var message = (opts && opts.message) || "";
+        if (!dialog || typeof dialog.showModal !== "function") {
+          return Promise.resolve(window.confirm(message));
+        }
+        var titleEl = document.getElementById("lb-confirm-title");
+        var msgEl = document.getElementById("lb-confirm-message");
+        var targetEl = document.getElementById("lb-confirm-target");
+        var okBtn = document.getElementById("lb-confirm-ok");
+        var cancelBtn = document.getElementById("lb-confirm-cancel");
+
+        if (titleEl && opts && opts.title) titleEl.textContent = opts.title;
+        if (msgEl) msgEl.textContent = message;
+        if (targetEl) {
+          if (opts && opts.targetName) {
+            targetEl.textContent = opts.targetName;
+            targetEl.hidden = false;
+          } else {
+            targetEl.textContent = "";
+            targetEl.hidden = true;
+          }
+        }
+        if (okBtn && opts && opts.confirmLabel) {
+          okBtn.textContent = opts.confirmLabel;
+        }
+
+        return new Promise(function (resolve) {
+          var settled = false;
+          function finish(result) {
+            if (settled) return;
+            settled = true;
+            okBtn.removeEventListener("click", onOk);
+            cancelBtn.removeEventListener("click", onCancel);
+            dialog.removeEventListener("cancel", onCancel);
+            dialog.removeEventListener("click", onBackdrop);
+            if (dialog.open) dialog.close();
+            resolve(result);
+          }
+          function onOk() { finish(true); }
+          function onCancel(ev) {
+            if (ev && ev.type === "cancel") ev.preventDefault();
+            finish(false);
+          }
+          function onBackdrop(ev) {
+            if (ev.target === dialog) finish(false);
+          }
+          okBtn.addEventListener("click", onOk);
+          cancelBtn.addEventListener("click", onCancel);
+          dialog.addEventListener("cancel", onCancel);
+          dialog.addEventListener("click", onBackdrop);
+          dialog.showModal();
+          cancelBtn.focus();
+        });
+      };
+
+      // Sidebar & header project deletion helper.
+      window.lbDeleteProject = function (projectId, projectName, rowEl) {
+        var pid = String(projectId || "");
+        if (!pid) return Promise.resolve(false);
+        return window.lbConfirm({
+          title: window._("projects.delete_title"),
+          message: window._("projects.delete_confirm"),
+          targetName: projectName || "",
+          confirmLabel: window._("projects.delete")
+        }).then(function (confirmed) {
+          if (!confirmed) return false;
+          var errEl = document.getElementById("lb-project-create-error");
+          if (errEl) { errEl.hidden = true; errEl.textContent = ""; }
+          return fetch("/api/projects/" + encodeURIComponent(pid), {
+            method: "DELETE",
+            headers: { "X-CSRF-Token": window._csrfToken() }
+          })
+            .then(function (res) {
+              if (!res.ok) {
+                if (errEl) {
+                  errEl.textContent = window._("projects.error.save");
+                  errEl.hidden = false;
+                }
+                return false;
+              }
+              var listEl = document.getElementById("lb-project-list");
+              var activeId = listEl ? String(listEl.dataset.activeProjectId || "") : "";
+              var onDeletedProject =
+                (activeId && activeId === pid) ||
+                window.location.pathname === "/projects/" + pid;
+              if (onDeletedProject) {
+                window.location.href = "/";
+                return true;
+              }
+              if (window.location.pathname === "/notes") {
+                window.location.reload();
+                return true;
+              }
+              var li =
+                rowEl ||
+                (listEl && listEl.querySelector('.lb-project-item[data-project-id="' + pid + '"]'));
+              if (li) li.remove();
+              if (listEl && !listEl.querySelector(".lb-project-item")) {
+                listEl.hidden = true;
+                var emptyHint = document.getElementById("lb-project-empty-hint");
+                if (emptyHint) emptyHint.hidden = false;
+              }
+              return true;
+            })
+            .catch(function () {
+              if (errEl) {
+                errEl.textContent = window._("projects.error.save");
+                errEl.hidden = false;
+              }
+              return false;
+            });
+        });
+      };
+
+      // Bind left-sidebar trash icons.
+      document.querySelectorAll(".lb-project-delete-icon").forEach(function (btn) {
+        btn.addEventListener("click", function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          var pid = btn.dataset.projectId;
+          var name = btn.dataset.projectName || "";
+          var rowEl = btn.closest(".lb-project-item");
+          window.lbDeleteProject(pid, name, rowEl);
+        });
+      });
     })();
   </script>
 </body>

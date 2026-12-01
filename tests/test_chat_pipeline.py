@@ -395,3 +395,87 @@ def test_chat_and_conversations_enforce_tenant_isolation_and_csrf(config_file):
             headers={"X-CSRF-Token": _csrf(client)},
         )
         assert bad_mode.status_code == 422
+
+
+def test_chat_separates_think_tags_and_persists_reasoning(config_file):
+    # Split <think> and </think> across chunk boundaries to verify incremental parser.
+    app, ctx = _seed_chat_app(
+        config_file,
+        chat_tokens=[
+            "<th",
+            "ink>Check source [S99] first.</thi",
+            "nk>\n\nThere are 128 camera traps [S1].",
+        ],
+    )
+    with TestClient(app) as client:
+        client.post("/api/auth/login", json={"username": "alice", "password": "alice-pass-1"})
+        resp = client.post(
+            "/api/chat",
+            json={
+                "project_id": ctx["alice_proj"],
+                "message": "How many traps?",
+                "mode": "sources_only",
+            },
+            headers={"X-CSRF-Token": _csrf(client)},
+        )
+        assert resp.status_code == 200
+        events = _parse_sse(resp.text)
+        reasoning_text = "".join(data["delta"] for name, data in events if name == "reasoning")
+        token_text = "".join(data["delta"] for name, data in events if name == "token")
+        assert reasoning_text == "Check source [S99] first."
+        assert token_text == "There are 128 camera traps [S1]."
+
+        # Citation validation only runs on the final answer (so [S99] inside <think> is ignored).
+        cit_ev = next(data for name, data in events if name == "citations")
+        assert [c["marker"] for c in cit_ev["citations"]] == ["S1"]
+        assert cit_ev["has_invalid"] is False
+
+        done_ev = next(data for name, data in events if name == "done")
+        assert done_ev["provenance"]["reasoning"] == "Check source [S99] first."
+
+        msgs = client.get(f"/api/conversations/{done_ev['conversation_id']}/messages").json()
+        assert msgs[1]["content"] == "There are 128 camera traps [S1]."
+        assert msgs[1]["reasoning"] == "Check source [S99] first."
+
+
+def test_chat_streams_reasoning_content_from_provider(config_file):
+    app, ctx = _seed_chat_app(config_file, seed_source=False, configure_embeddings=False)
+
+    def _reasoning_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/chat/completions"):
+            chunks = [
+                {"model": "qwen3", "choices": [{"delta": {"reasoning_content": "Step 1. "}}]},
+                {"model": "qwen3", "choices": [{"delta": {"reasoning_content": "Step 2."}}]},
+                {"model": "qwen3", "choices": [{"delta": {"content": "Final reply."}}]},
+                {"model": "qwen3", "choices": [{"delta": {}, "finish_reason": "stop"}]},
+            ]
+            lines = [f"data: {json.dumps(c)}\n\n" for c in chunks]
+            lines.append("data: [DONE]\n\n")
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content="".join(lines).encode("utf-8"),
+            )
+        return httpx.Response(404)
+
+    app.state.provider_transport = httpx.MockTransport(_reasoning_handler)
+
+    with TestClient(app) as client:
+        client.post("/api/auth/login", json={"username": "alice", "password": "alice-pass-1"})
+        resp = client.post(
+            "/api/chat",
+            json={
+                "project_id": ctx["alice_proj"],
+                "message": "Think about this",
+                "mode": "assisted",
+            },
+            headers={"X-CSRF-Token": _csrf(client)},
+        )
+        assert resp.status_code == 200
+        events = _parse_sse(resp.text)
+        assert "".join(d["delta"] for n, d in events if n == "reasoning") == "Step 1. Step 2."
+        assert "".join(d["delta"] for n, d in events if n == "token") == "Final reply."
+        done_ev = next(d for n, d in events if n == "done")
+        msgs = client.get(f"/api/conversations/{done_ev['conversation_id']}/messages").json()
+        assert msgs[1]["reasoning"] == "Step 1. Step 2."
+        assert msgs[1]["content"] == "Final reply."

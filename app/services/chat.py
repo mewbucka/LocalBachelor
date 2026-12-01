@@ -408,29 +408,157 @@ def format_sse_event(event: str, data: Mapping[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(dict(data), ensure_ascii=False)}\n\n"
 
 
+_OPEN_THINK = "<think>"
+_CLOSE_THINK = "</think>"
+
+
+def _trailing_tag_prefix_len(text_lower: str, tag: str) -> int:
+    """Length of the longest suffix of ``text_lower`` that is a strict prefix of ``tag``."""
+    max_len = min(len(text_lower), len(tag) - 1)
+    for size in range(max_len, 0, -1):
+        if text_lower.endswith(tag[:size]):
+            return size
+    return 0
+
+
+class _ThinkStreamSplitter:
+    """Incremental parser separating ``<think>...</think>`` reasoning from answer tokens."""
+
+    def __init__(self) -> None:
+        self._in_think = False
+        self._pending = ""
+        self._trim_after_think = False
+
+    def feed(self, delta: str) -> list[tuple[str, str]]:
+        """Consume a token delta and return emitted ``(kind, text)`` pairs."""
+        if not delta:
+            return []
+        self._pending += delta
+        out: list[tuple[str, str]] = []
+
+        while self._pending:
+            lower = self._pending.lower()
+            if self._in_think:
+                idx = lower.find(_CLOSE_THINK)
+                if idx != -1:
+                    if idx > 0:
+                        out.append(("reasoning", self._pending[:idx]))
+                    self._pending = self._pending[idx + len(_CLOSE_THINK) :]
+                    self._in_think = False
+                    self._trim_after_think = True
+                    continue
+                keep = _trailing_tag_prefix_len(lower, _CLOSE_THINK)
+                emit_len = len(self._pending) - keep
+                if emit_len > 0:
+                    out.append(("reasoning", self._pending[:emit_len]))
+                    self._pending = self._pending[emit_len:]
+                break
+
+            if self._trim_after_think:
+                stripped = self._pending.lstrip("\r\n")
+                if not stripped:
+                    self._pending = ""
+                    break
+                if stripped != self._pending:
+                    self._pending = stripped
+                    lower = self._pending.lower()
+                if not lower.startswith(_OPEN_THINK) and _trailing_tag_prefix_len(
+                    lower, _OPEN_THINK
+                ) < len(self._pending):
+                    self._trim_after_think = False
+
+            idx = lower.find(_OPEN_THINK)
+            if idx != -1:
+                if idx > 0:
+                    out.append(("token", self._pending[:idx]))
+                    self._trim_after_think = False
+                self._pending = self._pending[idx + len(_OPEN_THINK) :]
+                self._in_think = True
+                continue
+            keep = _trailing_tag_prefix_len(lower, _OPEN_THINK)
+            emit_len = len(self._pending) - keep
+            if emit_len > 0:
+                out.append(("token", self._pending[:emit_len]))
+                self._pending = self._pending[emit_len:]
+                self._trim_after_think = False
+            break
+
+        return out
+
+    def flush(self) -> list[tuple[str, str]]:
+        """Flush any buffered tail at end-of-stream."""
+        if not self._pending:
+            return []
+        rest = self._pending
+        self._pending = ""
+        if self._in_think:
+            return [("reasoning", rest)]
+        if self._trim_after_think:
+            rest = rest.lstrip("\r\n")
+        return [("token", rest)] if rest else []
+
+
+def split_think_tags(text: str) -> tuple[str | None, str]:
+    """Extract ``<think>...</think>`` sections into ``(reasoning, answer)``."""
+    if not text or "<think>" not in text.lower():
+        return None, text
+    splitter = _ThinkStreamSplitter()
+    reasoning_parts: list[str] = []
+    answer_parts: list[str] = []
+    for kind, part in splitter.feed(text) + splitter.flush():
+        if kind == "reasoning":
+            reasoning_parts.append(part)
+        else:
+            answer_parts.append(part)
+    reasoning = "".join(reasoning_parts).strip() or None
+    return reasoning, "".join(answer_parts)
+
+
 async def stream_chat_turn(
     turn: PreparedChatTurn,
     *,
     session_factory: sessionmaker[Session],
     error_translator: Callable[[str], str] | None = None,
 ) -> AsyncIterator[str]:
-    """Stream SSE events: ``token`` -> ``citations`` -> persist -> ``done`` (or ``error``).
+    """Stream SSE events: ``reasoning``/``token`` -> ``citations`` -> persist -> ``done``.
 
     Zero DB transactions remain open while streaming tokens from the chat provider.
     The assistant message row is persisted ONLY AFTER citation validation completes (§8).
     """
     buffer: list[str] = []
+    reasoning_buffer: list[str] = []
+    splitter = _ThinkStreamSplitter()
     model_version: str | None = turn.chat_provider.version
 
     try:
         async for ev in turn.chat_provider.stream(turn.chat_messages, turn.chat_params):
-            if ev.type == "token":
+            if ev.type == "reasoning":
                 if ev.delta:
-                    buffer.append(ev.delta)
-                    yield format_sse_event("token", {"delta": ev.delta})
+                    reasoning_buffer.append(ev.delta)
+                    yield format_sse_event("reasoning", {"delta": ev.delta})
+            elif ev.type == "token":
+                if ev.delta:
+                    for kind, piece in splitter.feed(ev.delta):
+                        if not piece:
+                            continue
+                        if kind == "reasoning":
+                            reasoning_buffer.append(piece)
+                            yield format_sse_event("reasoning", {"delta": piece})
+                        else:
+                            buffer.append(piece)
+                            yield format_sse_event("token", {"delta": piece})
             elif ev.type == "finish":
                 if ev.model_version:
                     model_version = ev.model_version
+        for kind, piece in splitter.flush():
+            if not piece:
+                continue
+            if kind == "reasoning":
+                reasoning_buffer.append(piece)
+                yield format_sse_event("reasoning", {"delta": piece})
+            else:
+                buffer.append(piece)
+                yield format_sse_event("token", {"delta": piece})
     except ChatProviderError as exc:
         detail = error_translator(exc.code) if error_translator else exc.message
         yield format_sse_event(
@@ -456,6 +584,7 @@ async def stream_chat_turn(
         return
 
     full_text = "".join(buffer)
+    full_reasoning = "".join(reasoning_buffer).strip()
     validated_citations = validate_citations(full_text, turn.marker_map, mode=turn.mode)
     citations_payload = [c.to_dict() for c in validated_citations]
     used_sources = summarize_used_sources(validated_citations)
@@ -470,6 +599,8 @@ async def stream_chat_turn(
         index_versions=turn.index_versions,
         citations=validated_citations,
     )
+    if full_reasoning:
+        provenance["reasoning"] = full_reasoning
 
     # Persist assistant message + validated citations + versioned provenance ONLY AFTER validation.
     session = session_factory()

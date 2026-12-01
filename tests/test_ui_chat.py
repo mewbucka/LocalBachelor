@@ -69,17 +69,30 @@ def test_project_chat_ui_renders_modes_conversations_and_static_js(config_file):
         session.close()
 
     with TestClient(app) as client:
-        # Static chat.js is served (no Node build).
+        # Static chat.js & favicon.svg are served (no Node build).
         js_res = client.get("/static/chat.js")
         assert js_res.status_code == 200
         assert "lb-cite-valid" in js_res.text
         assert "lb-cite-invalid" in js_res.text
         assert "lbOpenChunkViewer" in js_res.text
+        assert "lb-reasoning-block" in js_res.text
+        assert "lb-thinking-indicator" in js_res.text
+
+        fav_res = client.get("/static/favicon.svg")
+        assert fav_res.status_code == 200
+        assert "svg" in fav_res.headers["content-type"]
+        assert "<svg" in fav_res.text
 
         # English workspace view.
         client.post("/api/auth/login", json={"username": "alice", "password": "alice-pass-1"})
         html_en = client.get(f"/projects/{alice_pid}").text
+        assert 'href="/static/favicon.svg"' in html_en
+        assert 'src="/static/favicon.svg"' in html_en
         assert 'id="lb-chat-workspace"' in html_en
+        assert 'id="lb-tab-sources"' in html_en
+        assert 'id="lb-tab-viewer"' in html_en
+        assert 'id="lb-confirm-dialog"' in html_en
+        assert "lb-project-delete-icon" in html_en
         assert "Sources only" in html_en
         assert "Chat + sources" in html_en
         assert "Bear cameras" in html_en
@@ -93,3 +106,6 @@ def test_project_chat_ui_renders_modes_conversations_and_static_js(config_file):
         assert "Тільки джерела" in html_uk
         assert "Чат + джерела" in html_uk
         assert "Новий чат" in html_uk
+        assert "Перегляд" in html_uk
+        assert "← Джерела" in html_uk
+        assert "Роздуми" in html_uk

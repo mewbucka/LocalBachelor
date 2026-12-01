@@ -1,55 +1,79 @@
 {#-
-  Project workspace & Sources pane UI (roadmap 3.2, 3.7).
+  Project workspace, grounded chat & right-pane Sources/Viewer UI.
 
-  Main pane: project header (rename/delete) + Sources upload/URL controls +
-  sources list (format badge, pages, chunks, status badge, re-index/delete/view).
-  Right context pane: interactive document viewer showing active chunks and
-  highlighting the selected chunk span inside its section context.
+  Center pane: clean project header (inline rename + minimalist menu),
+  conversation pills, independently scrolling message thread (centered
+  max-width 780px), and bottom-pinned chat composer.
+  Right context pane: sticky tabs ("Sources" default + "Viewer"), compact
+  "+ File" / "+ URL" upload/URL forms, source cards, and interactive
+  document chunk viewer with highlight and "← Sources" back button.
   All mutating calls send X-CSRF-Token (Open Decision #8 for multipart).
 -#}
 {% extends "base.html" %}
 
 {% block title %}{{ project.name }} — {{ _("app.name") }}{% endblock %}
+{% block main_class %} lb-main-workspace{% endblock %}
+{% block context_class %} lb-context-workspace{% endblock %}
 
 {% block content %}
 <div class="lb-project-workspace" data-project-id="{{ project.id }}">
   <div class="lb-project-header">
-    <div class="lb-project-title-group">
-      <h1 id="lb-project-title">{{ project.name }}</h1>
-      <form class="lb-project-rename-form" id="lb-project-rename-form" hidden>
-        <input type="text"
-               class="lb-input"
-               id="lb-project-rename-input"
-               name="name"
-               maxlength="200"
-               value="{{ project.name }}"
-               aria-label="{{ _('projects.rename') }}"
-               required>
-        <button type="submit" class="lb-btn lb-btn-primary lb-btn-compact">{{ _("projects.save") }}</button>
-        <button type="button"
-                class="lb-btn lb-btn-subtle lb-btn-compact"
-                id="lb-project-rename-cancel"
-                aria-label="{{ _('ui.close_symbol') }}">{{ _("ui.close_symbol") }}</button>
-      </form>
+    <div class="lb-project-header-inner">
+      <div class="lb-project-title-group">
+        <h1 id="lb-project-title">{{ project.name }}</h1>
+        <form class="lb-project-rename-form" id="lb-project-rename-form" hidden>
+          <input type="text"
+                 class="lb-input"
+                 id="lb-project-rename-input"
+                 name="name"
+                 maxlength="200"
+                 value="{{ project.name }}"
+                 aria-label="{{ _('projects.rename') }}"
+                 required>
+          <button type="submit" class="lb-btn lb-btn-primary lb-btn-compact">{{ _("projects.save") }}</button>
+          <button type="button"
+                  class="lb-btn lb-btn-subtle lb-btn-compact"
+                  id="lb-project-rename-cancel"
+                  aria-label="{{ _('ui.close_symbol') }}">{{ _("ui.close_symbol") }}</button>
+        </form>
+      </div>
+      <div class="lb-project-actions" id="lb-project-actions">
+        <button type="button" class="lb-btn lb-btn-subtle lb-btn-compact" id="lb-project-rename-toggle">
+          {{ _("projects.rename") }}
+        </button>
+        <details class="lb-project-menu" id="lb-project-menu">
+          <summary class="lb-icon-btn"
+                   aria-label="{{ _('ui.more_actions') }}"
+                   title="{{ _('ui.more_actions') }}">
+            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none">
+              <circle cx="3.25" cy="8" r="1.25" fill="currentColor"/>
+              <circle cx="8" cy="8" r="1.25" fill="currentColor"/>
+              <circle cx="12.75" cy="8" r="1.25" fill="currentColor"/>
+            </svg>
+          </summary>
+          <div class="lb-menu-popover">
+            <button type="button"
+                    class="lb-menu-item lb-menu-item-danger"
+                    id="lb-project-delete-btn"
+                    data-project-name="{{ project.name }}">
+              <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none">
+                <path d="M2.75 4.25h10.5M6 4.25V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.25m1.5 0-.55 8.1a1.5 1.5 0 0 1-1.5 1.4H6.55a1.5 1.5 0 0 1-1.5-1.4L4.5 4.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span>{{ _("projects.delete") }}</span>
+            </button>
+          </div>
+        </details>
+      </div>
     </div>
-    <div class="lb-project-actions" id="lb-project-actions">
-      <button type="button" class="lb-btn lb-btn-subtle lb-btn-compact" id="lb-project-rename-toggle">
-        {{ _("projects.rename") }}
-      </button>
-      <button type="button" class="lb-btn lb-btn-danger lb-btn-compact" id="lb-project-delete-btn">
-        {{ _("projects.delete") }}
-      </button>
-    </div>
+    <p class="lb-project-error lb-project-header-error" id="lb-project-action-error" role="alert" hidden></p>
   </div>
-  <p class="lb-project-error" id="lb-project-action-error" role="alert" hidden></p>
 
-  <section class="lb-chat-section form-card"
+  <section class="lb-chat-section"
            id="lb-chat-workspace"
            data-project-id="{{ project.id }}"
            data-conversation-id="{{ active_conversation_id or '' }}">
     <div class="lb-chat-topbar">
-      <div class="lb-chat-title-row">
-        <h2>{{ _("chat.heading") }}</h2>
+      <div class="lb-chat-topbar-inner">
         <div class="lb-conv-bar" aria-label="{{ _('chat.conversations') }}">
           <button type="button" class="lb-btn lb-btn-compact lb-btn-primary" id="lb-conv-new">
             {{ _("chat.new_conversation") }}
@@ -64,7 +88,7 @@
             {% endfor %}
           </div>
           <button type="button"
-                  class="lb-btn lb-btn-danger lb-btn-compact"
+                  class="lb-btn lb-btn-danger lb-btn-compact lb-conv-delete-btn"
                   id="lb-conv-delete"
                   {% if not active_conversation_id %}hidden{% endif %}>
             {{ _("chat.delete_conversation") }}
@@ -73,432 +97,600 @@
       </div>
     </div>
 
-    <div class="lb-chat-empty" id="lb-chat-empty"{% if initial_messages %} hidden{% endif %}>
-      <h3>{{ _("chat.empty_title") }}</h3>
-      <p>{{ _("chat.empty_hint") }}</p>
+    <div class="lb-chat-scroll" id="lb-chat-scroll">
+      <div class="lb-chat-scroll-inner">
+        <div class="lb-chat-empty" id="lb-chat-empty"{% if initial_messages %} hidden{% endif %}>
+          <h3>{{ _("chat.empty_title") }}</h3>
+          <p>{{ _("chat.empty_hint") }}</p>
+        </div>
+        <div class="lb-chat-thread" id="lb-chat-thread" aria-live="polite"></div>
+      </div>
     </div>
 
-    <div class="lb-chat-thread" id="lb-chat-thread" aria-live="polite"></div>
-
-    <form class="lb-chat-composer" id="lb-chat-form">
-      <div class="lb-chat-controls">
-        <div class="lb-mode-switch" role="group" aria-label="{{ _('chat.mode.label') }}">
-          <button type="button"
-                  class="lb-toggle-btn lb-mode-btn"
-                  data-mode="sources_only"
-                  aria-pressed="true">{{ _("chat.mode.sources_only") }}</button>
-          <button type="button"
-                  class="lb-toggle-btn lb-mode-btn"
-                  data-mode="assisted"
-                  aria-pressed="false">{{ _("chat.mode.assisted") }}</button>
+    <div class="lb-chat-composer-wrap">
+      <form class="lb-chat-composer" id="lb-chat-form">
+        <div class="lb-chat-controls">
+          <div class="lb-mode-switch" role="group" aria-label="{{ _('chat.mode.label') }}">
+            <button type="button"
+                    class="lb-toggle-btn lb-mode-btn"
+                    data-mode="sources_only"
+                    aria-pressed="true">{{ _("chat.mode.sources_only") }}</button>
+            <button type="button"
+                    class="lb-toggle-btn lb-mode-btn"
+                    data-mode="assisted"
+                    aria-pressed="false">{{ _("chat.mode.assisted") }}</button>
+          </div>
+          <label class="lb-notes-toggle" for="lb-chat-include-notes">
+            <input type="checkbox" id="lb-chat-include-notes">
+            <span>{{ _("chat.include_notes") }}</span>
+          </label>
+          <span class="lb-settings-status" id="lb-chat-status" role="status" aria-live="polite"></span>
         </div>
-        <label class="lb-notes-toggle" for="lb-chat-include-notes">
-          <input type="checkbox" id="lb-chat-include-notes">
-          <span>{{ _("chat.include_notes") }}</span>
-        </label>
-        <span class="lb-settings-status" id="lb-chat-status" role="status" aria-live="polite"></span>
-      </div>
-      <div class="lb-chat-input-row">
-        <textarea class="lb-chat-textarea"
-                  id="lb-chat-input"
-                  rows="2"
-                  placeholder="{{ _('chat.placeholder') }}"
-                  aria-label="{{ _('chat.heading') }}"
-                  required></textarea>
-        <button type="submit" class="lb-btn lb-btn-primary lb-chat-send-btn" id="lb-chat-send">
-          {{ _("chat.send") }}
-        </button>
-      </div>
-    </form>
+        <div class="lb-chat-input-row">
+          <textarea class="lb-chat-textarea"
+                    id="lb-chat-input"
+                    rows="2"
+                    placeholder="{{ _('chat.placeholder') }}"
+                    aria-label="{{ _('chat.heading') }}"
+                    required></textarea>
+          <button type="submit" class="lb-btn lb-btn-primary lb-chat-send-btn" id="lb-chat-send">
+            {{ _("chat.send") }}
+          </button>
+        </div>
+      </form>
+    </div>
   </section>
 
   <script type="application/json" id="lb-chat-initial-messages">{{ initial_messages|tojson }}</script>
   <script src="/static/chat.js" defer></script>
+</div>
+{% endblock %}
 
-  <section class="lb-project-sources-section">
-    <h2>{{ _("projects.sources_heading") }}</h2>
+{% block context %}
+<div class="lb-context-tabs-shell"
+     id="lb-context-tabs-shell"
+     data-project-id="{{ project.id }}"
+     data-active-tab="sources">
+  <div class="lb-context-tablist" role="tablist" aria-label="{{ _('projects.sources_heading') }}">
+    <button type="button"
+            class="lb-context-tab"
+            id="lb-tab-sources"
+            role="tab"
+            aria-selected="true"
+            aria-controls="lb-panel-sources"
+            data-tab="sources">
+      <span>{{ _("sources.tab.sources") }}</span>
+      {% if sources %}
+      <span class="lb-tab-count">{{ sources|length }}</span>
+      {% endif %}
+    </button>
+    <button type="button"
+            class="lb-context-tab"
+            id="lb-tab-viewer"
+            role="tab"
+            aria-selected="false"
+            aria-controls="lb-panel-viewer"
+            data-tab="viewer">
+      <span>{{ _("sources.tab.viewer") }}</span>
+    </button>
+  </div>
 
-    <div class="lb-sources-controls">
-      <form class="lb-source-form form-card" id="lb-source-upload-form">
-        <label class="lb-source-label" for="lb-source-file-input">{{ _("sources.upload_label") }}</label>
-        <div class="lb-source-form-row">
-          <input type="file"
-                 class="lb-file-input"
-                 id="lb-source-file-input"
-                 name="file"
-                 accept=".pdf,.docx,.md,.markdown,.txt,.html,.htm"
-                 required>
-          <button type="submit" class="lb-btn lb-btn-primary">{{ _("sources.upload_btn") }}</button>
+  <div class="lb-context-panels">
+    <section class="lb-context-panel"
+             id="lb-panel-sources"
+             role="tabpanel"
+             aria-labelledby="lb-tab-sources">
+      <div class="lb-sources-add-bar">
+        <button type="button"
+                class="lb-btn lb-btn-compact lb-add-toggle-btn"
+                id="lb-toggle-upload-form"
+                aria-expanded="false"
+                aria-controls="lb-upload-collapse">
+          {{ _("sources.add_file_toggle") }}
+        </button>
+        <button type="button"
+                class="lb-btn lb-btn-compact lb-add-toggle-btn"
+                id="lb-toggle-url-form"
+                aria-expanded="false"
+                aria-controls="lb-url-collapse">
+          {{ _("sources.add_url_toggle") }}
+        </button>
+      </div>
+
+      <div class="lb-source-form-collapse" id="lb-upload-collapse" data-open="false">
+        <div class="lb-source-form-collapse-inner">
+          <form class="lb-source-form" id="lb-source-upload-form">
+            <label class="lb-source-label" for="lb-source-file-input">{{ _("sources.upload_label") }}</label>
+            <input type="file"
+                   class="lb-file-input"
+                   id="lb-source-file-input"
+                   name="file"
+                   accept=".pdf,.docx,.md,.markdown,.txt,.html,.htm"
+                   required>
+            <button type="submit" class="lb-btn lb-btn-primary lb-btn-compact lb-source-submit-btn">
+              {{ _("sources.upload_btn") }}
+            </button>
+          </form>
         </div>
-      </form>
+      </div>
 
-      <form class="lb-source-form form-card" id="lb-source-url-form">
-        <label class="lb-source-label" for="lb-source-url-input">{{ _("sources.url_label") }}</label>
-        <div class="lb-source-form-row">
-          <input type="text"
-                 class="lb-setting-input"
-                 id="lb-source-url-input"
-                 name="url"
-                 inputmode="url"
-                 placeholder="{{ _('sources.url_placeholder') }}"
-                 required>
-          <button type="submit" class="lb-btn lb-btn-primary">{{ _("sources.add_url_btn") }}</button>
+      <div class="lb-source-form-collapse" id="lb-url-collapse" data-open="false">
+        <div class="lb-source-form-collapse-inner">
+          <form class="lb-source-form" id="lb-source-url-form">
+            <label class="lb-source-label" for="lb-source-url-input">{{ _("sources.url_label") }}</label>
+            <input type="text"
+                   class="lb-setting-input"
+                   id="lb-source-url-input"
+                   name="url"
+                   inputmode="url"
+                   placeholder="{{ _('sources.url_placeholder') }}"
+                   required>
+            <button type="submit" class="lb-btn lb-btn-primary lb-btn-compact lb-source-submit-btn">
+              {{ _("sources.add_url_btn") }}
+            </button>
+          </form>
         </div>
-      </form>
-    </div>
+      </div>
 
-    <p class="lb-settings-status" id="lb-sources-status" role="status" aria-live="polite"></p>
+      <p class="lb-settings-status lb-sources-status-msg" id="lb-sources-status" role="status" aria-live="polite"></p>
 
-    {% if sources %}
-    <ul class="lb-source-list" id="lb-source-list">
-      {% for src in sources %}
-      <li class="lb-source-card" data-source-id="{{ src.id }}">
-        <div class="lb-source-info">
-          <span class="lb-source-icon lb-format-{{ src.format }}">{{ _("sources.format." ~ src.format) if src.format in ("pdf", "docx", "md", "txt", "html", "url") else _("sources.format.file") }}</span>
-          <div class="lb-source-meta">
-            <strong class="lb-source-title">{{ src.title }}</strong>
-            <div class="lb-source-stats">
-              <span class="lb-status-badge lb-badge-{{ src.status }}">{{ _("sources.status." ~ src.status) }}</span>
-              {% if src.page_count is not none %}
-              <span class="lb-source-stat">{{ _("sources.pages") }}: {{ src.page_count }}</span>
-              {% endif %}
-              <span class="lb-source-stat">{{ _("sources.chunks") }}: {{ src.chunk_count }}</span>
-              {% if src.re_index_required %}
-              <span class="lb-status-badge lb-badge-warning">{{ _("sources.reindex_required") }}</span>
+      {% if sources %}
+      <ul class="lb-source-list" id="lb-source-list">
+        {% for src in sources %}
+        <li class="lb-source-card" data-source-id="{{ src.id }}">
+          <div class="lb-source-info">
+            <span class="lb-source-icon lb-format-{{ src.format }}">{{ _("sources.format." ~ src.format) if src.format in ("pdf", "docx", "md", "txt", "html", "url") else _("sources.format.file") }}</span>
+            <div class="lb-source-meta">
+              <button type="button"
+                      class="lb-source-title-btn lb-source-view-trigger"
+                      data-source-id="{{ src.id }}"
+                      data-source-title="{{ src.title }}"
+                      title="{{ src.title }}">{{ src.title }}</button>
+              <div class="lb-source-stats">
+                <span class="lb-status-badge lb-badge-{{ src.status }}">{{ _("sources.status." ~ src.status) }}</span>
+                {% if src.page_count is not none %}
+                <span class="lb-source-stat">{{ _("sources.pages") }}: {{ src.page_count }}</span>
+                {% endif %}
+                <span class="lb-source-stat">{{ _("sources.chunks") }}: {{ src.chunk_count }}</span>
+                {% if src.re_index_required %}
+                <span class="lb-status-badge lb-badge-warning">{{ _("sources.reindex_required") }}</span>
+                {% endif %}
+              </div>
+              {% if src.error %}
+              <p class="lb-project-error">{{ src.error }}</p>
               {% endif %}
             </div>
-            {% if src.error %}
-            <p class="lb-project-error">{{ src.error }}</p>
-            {% endif %}
           </div>
+          <div class="lb-source-actions">
+            <button type="button"
+                    class="lb-btn lb-btn-compact lb-source-view-btn lb-source-view-trigger"
+                    data-source-id="{{ src.id }}"
+                    data-source-title="{{ src.title }}">
+              {{ _("sources.view") }}
+            </button>
+            <button type="button"
+                    class="lb-btn lb-btn-subtle lb-btn-compact lb-source-reindex-btn"
+                    data-source-id="{{ src.id }}">
+              {{ _("sources.reindex") }}
+            </button>
+            <button type="button"
+                    class="lb-btn lb-btn-danger lb-btn-compact lb-source-delete-btn"
+                    data-source-id="{{ src.id }}"
+                    data-source-title="{{ src.title }}">
+              {{ _("sources.delete") }}
+            </button>
+          </div>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <div class="lb-empty lb-sources-empty-card">
+        <p>{{ _("projects.sources_empty") }}</p>
+      </div>
+      {% endif %}
+    </section>
+
+    <section class="lb-context-panel"
+             id="lb-panel-viewer"
+             role="tabpanel"
+             aria-labelledby="lb-tab-viewer"
+             hidden>
+      <div class="lb-source-viewer" id="lb-source-viewer">
+        <div class="lb-viewer-header">
+          <button type="button"
+                  class="lb-btn lb-btn-subtle lb-btn-compact lb-viewer-back-btn"
+                  id="lb-viewer-back">
+            {{ _("sources.back_to_sources") }}
+          </button>
+          <h2 id="lb-viewer-title">{{ _("sources.viewer_title") }}</h2>
         </div>
-        <div class="lb-source-actions">
-          <button type="button"
-                  class="lb-btn lb-btn-compact lb-source-view-btn"
-                  data-source-id="{{ src.id }}"
-                  data-source-title="{{ src.title }}">
-            {{ _("sources.view") }}
-          </button>
-          <button type="button"
-                  class="lb-btn lb-btn-subtle lb-btn-compact lb-source-reindex-btn"
-                  data-source-id="{{ src.id }}">
-            {{ _("sources.reindex") }}
-          </button>
-          <button type="button"
-                  class="lb-btn lb-btn-danger lb-btn-compact lb-source-delete-btn"
-                  data-source-id="{{ src.id }}">
-            {{ _("sources.delete") }}
-          </button>
+        <div class="lb-viewer-chunks" id="lb-viewer-chunks">
+          <p class="lb-nav-hint">{{ _("sources.viewer_hint") }}</p>
         </div>
-      </li>
-      {% endfor %}
-    </ul>
-    {% else %}
-    <div class="lb-empty">
-      <p>{{ _("projects.sources_empty") }}</p>
-    </div>
-    {% endif %}
-  </section>
+        <pre class="lb-viewer-excerpt" id="lb-viewer-excerpt"></pre>
+      </div>
+    </section>
+  </div>
 </div>
 
 <script>
   (function () {
-    var root = document.querySelector(".lb-project-workspace");
-    if (!root) return;
-    var projectId = root.dataset.projectId;
-    var errEl = document.getElementById("lb-project-action-error");
-    var srcStatusEl = document.getElementById("lb-sources-status");
+    function initProjectWorkspace() {
+      var root = document.querySelector(".lb-project-workspace");
+      if (!root) return;
+      var projectId = root.dataset.projectId;
+      var errEl = document.getElementById("lb-project-action-error");
+      var srcStatusEl = document.getElementById("lb-sources-status");
+      var sourcesPanel = document.getElementById("lb-panel-sources");
+      var viewerPanel = document.getElementById("lb-panel-viewer");
+      var tabsShell = document.getElementById("lb-context-tabs-shell");
 
-    function showError(msg) {
-      if (!errEl) return;
-      errEl.textContent = msg;
-      errEl.hidden = false;
-    }
-
-    function setSourceStatus(msg, state) {
-      if (!srcStatusEl) return;
-      srcStatusEl.textContent = msg;
-      srcStatusEl.className = "lb-settings-status" + (state ? " lb-status-" + state : "");
-    }
-
-    var titleEl = document.getElementById("lb-project-title");
-    var actionsEl = document.getElementById("lb-project-actions");
-    var renameToggle = document.getElementById("lb-project-rename-toggle");
-    var renameCancel = document.getElementById("lb-project-rename-cancel");
-    var renameForm = document.getElementById("lb-project-rename-form");
-    var renameInput = document.getElementById("lb-project-rename-input");
-
-    function setRenaming(active) {
-      if (titleEl) titleEl.hidden = active;
-      if (actionsEl) actionsEl.hidden = active;
-      if (renameForm) renameForm.hidden = !active;
-      if (active && renameInput) {
-        renameInput.focus();
-        renameInput.select();
+      function showError(msg) {
+        if (!errEl) return;
+        errEl.textContent = msg;
+        errEl.hidden = false;
       }
-    }
 
-    if (renameToggle) {
-      renameToggle.addEventListener("click", function () { setRenaming(true); });
-    }
-    if (renameCancel) {
-      renameCancel.addEventListener("click", function () { setRenaming(false); });
-    }
-    if (renameInput) {
-      renameInput.addEventListener("keydown", function (ev) {
-        if (ev.key === "Escape") { setRenaming(false); }
-      });
-    }
-    if (renameForm && renameInput) {
-      renameForm.addEventListener("submit", function (ev) {
-        ev.preventDefault();
-        var name = renameInput.value.trim();
-        if (!name) return;
-        fetch("/api/projects/" + encodeURIComponent(projectId), {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-            "X-CSRF-Token": window._csrfToken()
-          },
-          body: JSON.stringify({ name: name })
-        })
-          .then(function (res) {
-            return res.json().catch(function () { return {}; }).then(function (data) {
-              return { ok: res.ok, data: data };
-            });
-          })
-          .then(function (result) {
-            if (result.ok) {
-              window.location.reload();
-            } else {
-              showError((result.data && result.data.detail) || window._("projects.error.save"));
-            }
-          })
-          .catch(function () {
-            showError(window._("projects.error.save"));
-          });
-      });
-    }
-
-    var deleteBtn = document.getElementById("lb-project-delete-btn");
-    if (deleteBtn) {
-      deleteBtn.addEventListener("click", function () {
-        if (!window.confirm(window._("projects.delete_confirm"))) return;
-        fetch("/api/projects/" + encodeURIComponent(projectId), {
-          method: "DELETE",
-          headers: { "X-CSRF-Token": window._csrfToken() }
-        })
-          .then(function (res) {
-            if (res.ok) {
-              window.location.href = "/";
-            } else {
-              showError(window._("projects.error.save"));
-            }
-          })
-          .catch(function () {
-            showError(window._("projects.error.save"));
-          });
-      });
-    }
-
-    // Multipart upload (Open Decision #8: X-CSRF-Token header, never form-field CSRF).
-    var uploadForm = document.getElementById("lb-source-upload-form");
-    var fileInput = document.getElementById("lb-source-file-input");
-    if (uploadForm && fileInput) {
-      uploadForm.addEventListener("submit", function (ev) {
-        ev.preventDefault();
-        if (!fileInput.files || !fileInput.files.length) return;
-        var fd = new FormData();
-        fd.append("file", fileInput.files[0]);
-        setSourceStatus(window._("sources.uploading"), "");
-        fetch("/api/projects/" + encodeURIComponent(projectId) + "/sources/upload", {
-          method: "POST",
-          headers: { "X-CSRF-Token": window._csrfToken() },
-          body: fd
-        })
-          .then(function (res) {
-            return res.json().catch(function () { return {}; }).then(function (data) {
-              return { ok: res.ok, data: data };
-            });
-          })
-          .then(function (result) {
-            if (result.ok) {
-              window.location.reload();
-            } else {
-              setSourceStatus(
-                (result.data && result.data.detail) || window._("sources.error.upload"),
-                "error"
-              );
-            }
-          })
-          .catch(function () {
-            setSourceStatus(window._("sources.error.upload"), "error");
-          });
-      });
-    }
-
-    // URL source addition.
-    var urlForm = document.getElementById("lb-source-url-form");
-    var urlInput = document.getElementById("lb-source-url-input");
-    if (urlForm && urlInput) {
-      urlForm.addEventListener("submit", function (ev) {
-        ev.preventDefault();
-        var url = urlInput.value.trim();
-        if (!url) return;
-        setSourceStatus(window._("sources.adding_url"), "");
-        fetch("/api/projects/" + encodeURIComponent(projectId) + "/sources/url", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-CSRF-Token": window._csrfToken()
-          },
-          body: JSON.stringify({ url: url })
-        })
-          .then(function (res) {
-            return res.json().catch(function () { return {}; }).then(function (data) {
-              return { ok: res.ok, data: data };
-            });
-          })
-          .then(function (result) {
-            if (result.ok) {
-              window.location.reload();
-            } else {
-              setSourceStatus(
-                (result.data && result.data.detail) || window._("sources.error.url_fetch_failed"),
-                "error"
-              );
-            }
-          })
-          .catch(function () {
-            setSourceStatus(window._("sources.error.url_fetch_failed"), "error");
-          });
-      });
-    }
-
-    // Re-index & Delete buttons.
-    root.querySelectorAll(".lb-source-reindex-btn").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        var sid = btn.dataset.sourceId;
-        fetch("/api/sources/" + encodeURIComponent(sid) + "/reindex", {
-          method: "POST",
-          headers: { "X-CSRF-Token": window._csrfToken() }
-        }).then(function (res) {
-          if (res.ok) window.location.reload();
-        });
-      });
-    });
-
-    root.querySelectorAll(".lb-source-delete-btn").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        if (!window.confirm(window._("sources.delete_confirm"))) return;
-        var sid = btn.dataset.sourceId;
-        fetch("/api/sources/" + encodeURIComponent(sid), {
-          method: "DELETE",
-          headers: { "X-CSRF-Token": window._csrfToken() }
-        }).then(function (res) {
-          if (res.ok) window.location.reload();
-        });
-      });
-    });
-
-    // Document viewer + chunk highlight in right context pane.
-    var viewerTitle = document.getElementById("lb-viewer-title");
-    var viewerChunks = document.getElementById("lb-viewer-chunks");
-    var viewerExcerpt = document.getElementById("lb-viewer-excerpt");
-
-    function renderHighlightedChunk(detail) {
-      if (!viewerExcerpt) return;
-      var text = detail.context_text || detail.text || "";
-      var start = typeof detail.highlight_start === "number" ? detail.highlight_start : 0;
-      var end = typeof detail.highlight_end === "number" ? detail.highlight_end : text.length;
-      viewerExcerpt.textContent = "";
-      var before = document.createTextNode(text.slice(0, start));
-      var mark = document.createElement("mark");
-      mark.className = "lb-chunk-highlight";
-      mark.textContent = text.slice(start, end);
-      var after = document.createTextNode(text.slice(end));
-      viewerExcerpt.appendChild(before);
-      viewerExcerpt.appendChild(mark);
-      viewerExcerpt.appendChild(after);
-      if (typeof mark.scrollIntoView === "function") {
-        mark.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      function setSourceStatus(msg, state) {
+        if (!srcStatusEl) return;
+        srcStatusEl.textContent = msg;
+        srcStatusEl.className =
+          "lb-settings-status lb-sources-status-msg" + (state ? " lb-status-" + state : "");
       }
-    }
 
-    function loadChunkDetail(sourceId, chunkId) {
-      fetch("/api/sources/" + encodeURIComponent(sourceId) + "/chunks/" + encodeURIComponent(chunkId))
-        .then(function (res) { return res.ok ? res.json() : null; })
-        .then(function (detail) {
-          if (detail) {
-            if (viewerTitle && detail.source_title) {
-              viewerTitle.textContent = detail.source_title;
-            }
-            renderHighlightedChunk(detail);
+      // Project rename controls.
+      var titleEl = document.getElementById("lb-project-title");
+      var actionsEl = document.getElementById("lb-project-actions");
+      var renameToggle = document.getElementById("lb-project-rename-toggle");
+      var renameCancel = document.getElementById("lb-project-rename-cancel");
+      var renameForm = document.getElementById("lb-project-rename-form");
+      var renameInput = document.getElementById("lb-project-rename-input");
+      var projectMenu = document.getElementById("lb-project-menu");
+
+      function setRenaming(active) {
+        if (titleEl) titleEl.hidden = active;
+        if (actionsEl) actionsEl.hidden = active;
+        if (renameForm) renameForm.hidden = !active;
+        if (projectMenu && active) projectMenu.open = false;
+        if (active && renameInput) {
+          renameInput.focus();
+          renameInput.select();
+        }
+      }
+
+      if (renameToggle) {
+        renameToggle.addEventListener("click", function () { setRenaming(true); });
+      }
+      if (renameCancel) {
+        renameCancel.addEventListener("click", function () { setRenaming(false); });
+      }
+      if (renameInput) {
+        renameInput.addEventListener("keydown", function (ev) {
+          if (ev.key === "Escape") { setRenaming(false); }
+        });
+      }
+      if (projectMenu) {
+        document.addEventListener("click", function (ev) {
+          if (projectMenu.open && !projectMenu.contains(ev.target)) {
+            projectMenu.open = false;
           }
         });
-    }
-
-    function openSourceViewer(sid, title, focusChunkId) {
-      if (viewerTitle && title) viewerTitle.textContent = title;
-      if (viewerExcerpt) viewerExcerpt.textContent = "";
-      if (viewerChunks) viewerChunks.textContent = window._("sources.loading_chunks");
-      fetch("/api/sources/" + encodeURIComponent(sid) + "/chunks")
-        .then(function (res) { return res.ok ? res.json() : []; })
-        .then(function (chunks) {
-          if (!viewerChunks) return;
-          viewerChunks.textContent = "";
-          if (!chunks.length) {
-            viewerChunks.textContent = window._("sources.no_chunks");
-            if (focusChunkId) loadChunkDetail(sid, focusChunkId);
-            return;
+        document.addEventListener("keydown", function (ev) {
+          if (ev.key === "Escape" && projectMenu.open) {
+            projectMenu.open = false;
           }
-          var targetId = focusChunkId ? Number(focusChunkId) : chunks[0].id;
-          var matched = false;
-          chunks.forEach(function (c, idx) {
-            var item = document.createElement("button");
-            item.type = "button";
-            var isAct = c.id === targetId;
-            if (isAct) matched = true;
-            item.className = "lb-viewer-chunk-btn" + (isAct ? " is-active" : "");
-            var label = "#" + (idx + 1);
-            if (c.page) label += " p." + c.page;
-            if (c.heading_path) label += " [" + c.heading_path + "]";
-            item.textContent = label + " — " + (c.preview || "");
-            item.addEventListener("click", function () {
-              viewerChunks.querySelectorAll(".lb-viewer-chunk-btn").forEach(function (el) {
-                el.classList.remove("is-active");
+        });
+      }
+      if (renameForm && renameInput) {
+        renameForm.addEventListener("submit", function (ev) {
+          ev.preventDefault();
+          var name = renameInput.value.trim();
+          if (!name) return;
+          fetch("/api/projects/" + encodeURIComponent(projectId), {
+            method: "PATCH",
+            headers: {
+              "Content-Type": "application/json",
+              "X-CSRF-Token": window._csrfToken()
+            },
+            body: JSON.stringify({ name: name })
+          })
+            .then(function (res) {
+              return res.json().catch(function () { return {}; }).then(function (data) {
+                return { ok: res.ok, data: data };
               });
-              item.classList.add("is-active");
-              loadChunkDetail(sid, c.id);
+            })
+            .then(function (result) {
+              if (result.ok) {
+                window.location.reload();
+              } else {
+                showError((result.data && result.data.detail) || window._("projects.error.save"));
+              }
+            })
+            .catch(function () {
+              showError(window._("projects.error.save"));
             });
-            viewerChunks.appendChild(item);
-          });
-          if (!matched && viewerChunks.firstChild && !focusChunkId) {
-            viewerChunks.firstChild.classList.add("is-active");
-          }
-          loadChunkDetail(sid, focusChunkId || chunks[0].id);
         });
+      }
+
+      var deleteBtn = document.getElementById("lb-project-delete-btn");
+      if (deleteBtn) {
+        deleteBtn.addEventListener("click", function () {
+          if (projectMenu) projectMenu.open = false;
+          if (typeof window.lbDeleteProject === "function") {
+            window.lbDeleteProject(projectId, deleteBtn.dataset.projectName || "", null);
+          }
+        });
+      }
+
+      // Right-pane tabs ("sources" | "viewer").
+      var tabSources = document.getElementById("lb-tab-sources");
+      var tabViewer = document.getElementById("lb-tab-viewer");
+      var viewerBackBtn = document.getElementById("lb-viewer-back");
+
+      function switchContextTab(tabName) {
+        var isViewer = tabName === "viewer";
+        if (tabsShell) tabsShell.dataset.activeTab = isViewer ? "viewer" : "sources";
+        if (tabSources) tabSources.setAttribute("aria-selected", isViewer ? "false" : "true");
+        if (tabViewer) tabViewer.setAttribute("aria-selected", isViewer ? "true" : "false");
+        if (sourcesPanel) sourcesPanel.hidden = isViewer;
+        if (viewerPanel) viewerPanel.hidden = !isViewer;
+      }
+
+      if (tabSources) {
+        tabSources.addEventListener("click", function () { switchContextTab("sources"); });
+      }
+      if (tabViewer) {
+        tabViewer.addEventListener("click", function () { switchContextTab("viewer"); });
+      }
+      if (viewerBackBtn) {
+        viewerBackBtn.addEventListener("click", function () { switchContextTab("sources"); });
+      }
+
+      // Compact collapsible "+ File" / "+ URL" forms inside right pane.
+      var toggleUploadBtn = document.getElementById("lb-toggle-upload-form");
+      var toggleUrlBtn = document.getElementById("lb-toggle-url-form");
+      var uploadCollapse = document.getElementById("lb-upload-collapse");
+      var urlCollapse = document.getElementById("lb-url-collapse");
+      var fileInput = document.getElementById("lb-source-file-input");
+      var urlInput = document.getElementById("lb-source-url-input");
+
+      function setAddFormOpen(kind) {
+        var openUpload = kind === "upload";
+        var openUrl = kind === "url";
+        if (uploadCollapse) uploadCollapse.dataset.open = openUpload ? "true" : "false";
+        if (urlCollapse) urlCollapse.dataset.open = openUrl ? "true" : "false";
+        if (toggleUploadBtn) toggleUploadBtn.setAttribute("aria-expanded", openUpload ? "true" : "false");
+        if (toggleUrlBtn) toggleUrlBtn.setAttribute("aria-expanded", openUrl ? "true" : "false");
+        if (openUrl && urlInput) {
+          setTimeout(function () { urlInput.focus(); }, 120);
+        }
+      }
+
+      if (toggleUploadBtn) {
+        toggleUploadBtn.addEventListener("click", function () {
+          var isOpen = uploadCollapse && uploadCollapse.dataset.open === "true";
+          setAddFormOpen(isOpen ? null : "upload");
+        });
+      }
+      if (toggleUrlBtn) {
+        toggleUrlBtn.addEventListener("click", function () {
+          var isOpen = urlCollapse && urlCollapse.dataset.open === "true";
+          setAddFormOpen(isOpen ? null : "url");
+        });
+      }
+
+      // Multipart upload (Open Decision #8: X-CSRF-Token header, never form-field CSRF).
+      var uploadForm = document.getElementById("lb-source-upload-form");
+      if (uploadForm && fileInput) {
+        uploadForm.addEventListener("submit", function (ev) {
+          ev.preventDefault();
+          if (!fileInput.files || !fileInput.files.length) return;
+          var fd = new FormData();
+          fd.append("file", fileInput.files[0]);
+          setSourceStatus(window._("sources.uploading"), "");
+          fetch("/api/projects/" + encodeURIComponent(projectId) + "/sources/upload", {
+            method: "POST",
+            headers: { "X-CSRF-Token": window._csrfToken() },
+            body: fd
+          })
+            .then(function (res) {
+              return res.json().catch(function () { return {}; }).then(function (data) {
+                return { ok: res.ok, data: data };
+              });
+            })
+            .then(function (result) {
+              if (result.ok) {
+                window.location.reload();
+              } else {
+                setSourceStatus(
+                  (result.data && result.data.detail) || window._("sources.error.upload"),
+                  "error"
+                );
+              }
+            })
+            .catch(function () {
+              setSourceStatus(window._("sources.error.upload"), "error");
+            });
+        });
+      }
+
+      // URL source addition.
+      var urlForm = document.getElementById("lb-source-url-form");
+      if (urlForm && urlInput) {
+        urlForm.addEventListener("submit", function (ev) {
+          ev.preventDefault();
+          var url = urlInput.value.trim();
+          if (!url) return;
+          setSourceStatus(window._("sources.adding_url"), "");
+          fetch("/api/projects/" + encodeURIComponent(projectId) + "/sources/url", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-CSRF-Token": window._csrfToken()
+            },
+            body: JSON.stringify({ url: url })
+          })
+            .then(function (res) {
+              return res.json().catch(function () { return {}; }).then(function (data) {
+                return { ok: res.ok, data: data };
+              });
+            })
+            .then(function (result) {
+              if (result.ok) {
+                window.location.reload();
+              } else {
+                setSourceStatus(
+                  (result.data && result.data.detail) || window._("sources.error.url_fetch_failed"),
+                  "error"
+                );
+              }
+            })
+            .catch(function () {
+              setSourceStatus(window._("sources.error.url_fetch_failed"), "error");
+            });
+        });
+      }
+
+      // Re-index & Delete buttons inside right pane.
+      if (sourcesPanel) {
+        sourcesPanel.querySelectorAll(".lb-source-reindex-btn").forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            var sid = btn.dataset.sourceId;
+            fetch("/api/sources/" + encodeURIComponent(sid) + "/reindex", {
+              method: "POST",
+              headers: { "X-CSRF-Token": window._csrfToken() }
+            }).then(function (res) {
+              if (res.ok) window.location.reload();
+            });
+          });
+        });
+
+        sourcesPanel.querySelectorAll(".lb-source-delete-btn").forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            var sid = btn.dataset.sourceId;
+            var title = btn.dataset.sourceTitle || "";
+            var confirmPromise =
+              typeof window.lbConfirm === "function"
+                ? window.lbConfirm({
+                    title: window._("sources.delete"),
+                    message: window._("sources.delete_confirm"),
+                    targetName: title,
+                    confirmLabel: window._("sources.delete")
+                  })
+                : Promise.resolve(window.confirm(window._("sources.delete_confirm")));
+            confirmPromise.then(function (confirmed) {
+              if (!confirmed) return;
+              fetch("/api/sources/" + encodeURIComponent(sid), {
+                method: "DELETE",
+                headers: { "X-CSRF-Token": window._csrfToken() }
+              }).then(function (res) {
+                if (res.ok) window.location.reload();
+              });
+            });
+          });
+        });
+      }
+
+      // Document viewer + chunk highlight in right context pane.
+      var viewerTitle = document.getElementById("lb-viewer-title");
+      var viewerChunks = document.getElementById("lb-viewer-chunks");
+      var viewerExcerpt = document.getElementById("lb-viewer-excerpt");
+
+      function renderHighlightedChunk(detail) {
+        if (!viewerExcerpt) return;
+        var text = detail.context_text || detail.text || "";
+        var start = typeof detail.highlight_start === "number" ? detail.highlight_start : 0;
+        var end = typeof detail.highlight_end === "number" ? detail.highlight_end : text.length;
+        viewerExcerpt.textContent = "";
+        var before = document.createTextNode(text.slice(0, start));
+        var mark = document.createElement("mark");
+        mark.className = "lb-chunk-highlight";
+        mark.textContent = text.slice(start, end);
+        var after = document.createTextNode(text.slice(end));
+        viewerExcerpt.appendChild(before);
+        viewerExcerpt.appendChild(mark);
+        viewerExcerpt.appendChild(after);
+        if (typeof mark.scrollIntoView === "function") {
+          var reduceMotion =
+            window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+          mark.scrollIntoView({ block: "nearest", behavior: reduceMotion ? "auto" : "smooth" });
+        }
+      }
+
+      function loadChunkDetail(sourceId, chunkId) {
+        fetch("/api/sources/" + encodeURIComponent(sourceId) + "/chunks/" + encodeURIComponent(chunkId))
+          .then(function (res) { return res.ok ? res.json() : null; })
+          .then(function (detail) {
+            if (detail) {
+              if (viewerTitle && detail.source_title) {
+                viewerTitle.textContent = detail.source_title;
+              }
+              renderHighlightedChunk(detail);
+            }
+          });
+      }
+
+      function openSourceViewer(sid, title, focusChunkId) {
+        switchContextTab("viewer");
+        if (viewerTitle && title) viewerTitle.textContent = title;
+        if (viewerExcerpt) viewerExcerpt.textContent = "";
+        if (viewerChunks) viewerChunks.textContent = window._("sources.loading_chunks");
+        fetch("/api/sources/" + encodeURIComponent(sid) + "/chunks")
+          .then(function (res) { return res.ok ? res.json() : []; })
+          .then(function (chunks) {
+            if (!viewerChunks) return;
+            viewerChunks.textContent = "";
+            if (!chunks.length) {
+              viewerChunks.textContent = window._("sources.no_chunks");
+              if (focusChunkId) loadChunkDetail(sid, focusChunkId);
+              return;
+            }
+            var targetId = focusChunkId ? Number(focusChunkId) : chunks[0].id;
+            var matched = false;
+            chunks.forEach(function (c, idx) {
+              var item = document.createElement("button");
+              item.type = "button";
+              var isAct = c.id === targetId;
+              if (isAct) matched = true;
+              item.className = "lb-viewer-chunk-btn" + (isAct ? " is-active" : "");
+              var label = "#" + (idx + 1);
+              if (c.page) label += " p." + c.page;
+              if (c.heading_path) label += " [" + c.heading_path + "]";
+              item.textContent = label + " — " + (c.preview || "");
+              item.addEventListener("click", function () {
+                viewerChunks.querySelectorAll(".lb-viewer-chunk-btn").forEach(function (el) {
+                  el.classList.remove("is-active");
+                });
+                item.classList.add("is-active");
+                loadChunkDetail(sid, c.id);
+              });
+              viewerChunks.appendChild(item);
+            });
+            if (!matched && viewerChunks.firstChild && !focusChunkId) {
+              viewerChunks.firstChild.classList.add("is-active");
+            }
+            loadChunkDetail(sid, focusChunkId || chunks[0].id);
+          });
+      }
+
+      window.lbOpenChunkViewer = function (sourceId, chunkId, sourceTitle) {
+        openSourceViewer(sourceId, sourceTitle || "", chunkId);
+      };
+
+      if (sourcesPanel) {
+        sourcesPanel.querySelectorAll(".lb-source-view-trigger").forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            openSourceViewer(btn.dataset.sourceId, btn.dataset.sourceTitle || "", null);
+          });
+        });
+      }
     }
 
-    window.lbOpenChunkViewer = function (sourceId, chunkId, sourceTitle) {
-      openSourceViewer(sourceId, sourceTitle || "", chunkId);
-    };
-
-    root.querySelectorAll(".lb-source-view-btn").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        openSourceViewer(btn.dataset.sourceId, btn.dataset.sourceTitle || "", null);
-      });
-    });
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", initProjectWorkspace);
+    } else {
+      initProjectWorkspace();
+    }
   })();
 </script>
-{% endblock %}
-
-{% block context %}
-<div class="lb-source-viewer" id="lb-source-viewer">
-  <h2 id="lb-viewer-title">{{ _("sources.viewer_title") }}</h2>
-  <div class="lb-viewer-chunks" id="lb-viewer-chunks">
-    <p class="lb-nav-hint">{{ _("sources.viewer_hint") }}</p>
-  </div>
-  <pre class="lb-viewer-excerpt" id="lb-viewer-excerpt"></pre>
-</div>
 {% endblock %}

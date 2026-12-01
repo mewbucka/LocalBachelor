@@ -205,6 +205,15 @@ class OpenAICompatibleChatProvider:
                                     finish_reason = reason
                                 delta = first.get("delta")
                                 if isinstance(delta, dict):
+                                    reasoning = delta.get("reasoning_content")
+                                    if not isinstance(reasoning, str) or not reasoning:
+                                        reasoning = delta.get("reasoning")
+                                    if isinstance(reasoning, str) and reasoning:
+                                        yield StreamEvent(
+                                            type="reasoning",
+                                            delta=reasoning,
+                                            model_version=self._version,
+                                        )
                                     content = delta.get("content")
                                     if isinstance(content, str) and content:
                                         yield StreamEvent(
