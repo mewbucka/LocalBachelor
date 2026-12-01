@@ -23,8 +23,9 @@ from app.services.retrieval import RetrievedChunk
 
 CitationStatus = Literal["valid", "invalid"]
 
-#: Matches bracketed source/web citation markers like [S1], [S12], [W1] (also catches [S0]).
-CITATION_MARKER_RE = re.compile(r"\[([SW]\d+)\]")
+#: Matches standalone markers ([S1], [W2]) and compound groups ([S1, S2], [S1; W2]).
+CITATION_GROUP_RE = re.compile(r"\[([SW]\d+(?:\s*[,;]\s*[SW]\d+)*)\]")
+_SINGLE_MARKER_RE = re.compile(r"[SW]\d+")
 
 
 @dataclass(frozen=True)
@@ -106,14 +107,20 @@ def build_marker_map(
 
 
 def extract_emitted_markers(text: str) -> list[str]:
-    """Extract unique citation markers in order of first appearance from assistant text."""
+    """Extract unique citation markers in order of first appearance from assistant text.
+
+    Supports both standalone markers (``[S1]``, ``[W2]``) and compound groups
+    (``[S1, S2]``, ``[S1; S3]``) while ignoring non-citation brackets like
+    ``[link](url)`` or ``[1]``.
+    """
     seen: set[str] = set()
     ordered: list[str] = []
-    for match in CITATION_MARKER_RE.finditer(text):
-        marker = match.group(1)
-        if marker not in seen:
-            seen.add(marker)
-            ordered.append(marker)
+    for group_match in CITATION_GROUP_RE.finditer(text):
+        for marker_match in _SINGLE_MARKER_RE.finditer(group_match.group(1)):
+            marker = marker_match.group(0)
+            if marker not in seen:
+                seen.add(marker)
+                ordered.append(marker)
     return ordered
 
 
@@ -158,7 +165,7 @@ def validate_citations(
             continue
 
         target = marker_map.get(marker)
-        if target is None:
+        if target is None or target.kind != kind:
             validated.append(
                 ValidatedCitation(
                     marker=marker,
@@ -185,6 +192,17 @@ def validate_citations(
             )
         )
     return validated
+
+
+def citation_summary(citations: Sequence[ValidatedCitation]) -> dict[str, Any]:
+    """Summarize valid vs invalid citation counts for SSE events, UI badges, and evals."""
+    valid_count = sum(1 for c in citations if c.status == "valid")
+    invalid_count = sum(1 for c in citations if c.status == "invalid")
+    return {
+        "valid_count": valid_count,
+        "invalid_count": invalid_count,
+        "has_invalid": invalid_count > 0,
+    }
 
 
 def summarize_used_sources(

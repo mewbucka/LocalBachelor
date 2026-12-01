@@ -196,7 +196,7 @@ Tasks marked (post-MVP) may land after.
 - [x] 5.2 Chat pipeline: retrieve → budget (chat tokenizer) → compose →
       SSE; marker→chunk map at prompt time; persist message + versioned
       provenance AFTER validation.
-- [ ] 5.3 Citation validator, stream-then-validate: provisional markers
+- [x] 5.3 Citation validator, stream-then-validate: provisional markers
       during SSE; post-completion validation; final SSE `citations` event
       with per-marker status; DB stores validated state; UI flags invalid.
 - [ ] 5.4 Chat UI: streaming markdown; clickable [n] → viewer span

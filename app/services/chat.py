@@ -50,6 +50,7 @@ from app.services.citations import (
     MarkerTarget,
     ValidatedCitation,
     build_marker_map,
+    citation_summary,
     summarize_used_sources,
     validate_citations,
 )
@@ -488,12 +489,16 @@ async def stream_chat_turn(
         session.close()
 
     # Final SSE `citations` event delivered BEFORE `done` (§8).
+    summary = citation_summary(validated_citations)
     yield format_sse_event(
         "citations",
         {
             "message_id": assistant_message_id,
             "citations": citations_payload,
             "sources": used_sources,
+            "valid_count": summary["valid_count"],
+            "invalid_count": summary["invalid_count"],
+            "has_invalid": summary["has_invalid"],
         },
     )
     yield format_sse_event(
