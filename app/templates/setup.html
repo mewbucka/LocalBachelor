@@ -1,35 +1,756 @@
 {#-
-  First-run wizard (roadmap 1.2), i18n-retrofitted by task 1.3: every
-  string is a catalog lookup via _() (app/i18n/catalogs); the page
-  renders in ONE locale — the one resolved by the i18n middleware
-  (users.lang for a logged-in user, else the lb_lang cookie, else
-  Accept-Language uk*, else en). The echoed username stays autoescaped.
-  The header (app name + EN/UK switcher) and the embedded i18n catalog
-  come from base.html.
+  3-Step First-Run Setup Wizard in the Ink ("05 · Чорнило") theme.
+
+  Step 1: Language, Theme & Admin Account (username + password >= 8 chars).
+  Step 2: Chat Model (skippable; provider selector, Models picker, Test).
+  Step 3: Embedding Model & Context Budget (skippable; Models picker, Test).
+
+  Every visible string comes from the i18n catalog via _() / window._().
+  All mutating calls carry the double-submit CSRF token (lb_csrf).
 -#}
 {% extends "base.html" %}
 
 {% block title %}{{ _("setup.title") }}{% endblock %}
 
 {% block content %}
-<div class="lb-form form-card">
-  <h1>{{ _("setup.title") }}</h1>
-  <p>{{ _("setup.intro") }}</p>
+<div class="lb-setup-wizard form-card" id="lb-setup-wizard">
+  <div class="lb-setup-head">
+    <div class="lb-setup-title-group">
+      <h1>{{ _("setup.title") }}</h1>
+      <p class="lb-setup-intro">{{ _("setup.intro") }}</p>
+    </div>
+    <div class="lb-setup-prefs">
+      <div class="lb-setup-pref-group" role="group" aria-label="{{ _('setup.language') }}">
+        <form class="lb-inline-form" method="post" action="/lang">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit"
+                  class="lb-toggle-btn lb-setup-lang-btn"
+                  name="lang"
+                  value="en"
+                  aria-pressed="{{ 'true' if lang == 'en' else 'false' }}">EN</button>
+          <button type="submit"
+                  class="lb-toggle-btn lb-setup-lang-btn"
+                  name="lang"
+                  value="uk"
+                  aria-pressed="{{ 'true' if lang == 'uk' else 'false' }}">UK</button>
+        </form>
+      </div>
+      <div class="lb-setup-pref-group" role="group" aria-label="{{ _('theme.toggle') }}">
+        <button type="button"
+                class="lb-toggle-btn lb-setup-theme-btn"
+                data-setup-theme="light"
+                aria-pressed="{{ 'true' if theme == 'light' else 'false' }}">{{ _("theme.light") }}</button>
+        <button type="button"
+                class="lb-toggle-btn lb-setup-theme-btn"
+                data-setup-theme="dark"
+                aria-pressed="{{ 'true' if theme == 'dark' else 'false' }}">{{ _("theme.dark") }}</button>
+      </div>
+    </div>
+  </div>
+
+  <ol class="lb-wizard-steps" id="lb-wizard-steps" aria-label="{{ _('setup.title') }}">
+    <li class="lb-wizard-step is-active" data-step-indicator="1">
+      <span class="lb-wizard-step-num" aria-hidden="true">01</span>
+      <span class="lb-wizard-step-label">{{ _("setup.step.account") }}</span>
+    </li>
+    <li class="lb-wizard-step" data-step-indicator="2">
+      <span class="lb-wizard-step-num" aria-hidden="true">02</span>
+      <span class="lb-wizard-step-label">{{ _("setup.step.chat") }}</span>
+    </li>
+    <li class="lb-wizard-step" data-step-indicator="3">
+      <span class="lb-wizard-step-num" aria-hidden="true">03</span>
+      <span class="lb-wizard-step-label">{{ _("setup.step.embeddings") }}</span>
+    </li>
+  </ol>
+
   {% if error %}<p class="error">{{ _("setup.error." ~ error) }}</p>{% endif %}
-  <form method="post" action="/setup">
-    {# Task 1.6: the double-submit CSRF token (checked by the middleware). #}
+
+  <form method="post" action="/setup" id="lb-setup-form" novalidate>
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <label for="username">{{ _("setup.username") }}</label>
-    <input id="username" name="username" maxlength="64" required value="{{ username }}">
-    <label for="password">{{ _("setup.password") }}</label>
-    <input id="password" name="password" type="password" required>
-    <p class="hint">{{ _("setup.password_hint") }}</p>
-    <label for="lang">{{ _("setup.language") }}</label>
-    <select id="lang" name="lang">
-      <option value="en"{% if lang == "en" %} selected{% endif %}>{{ _("lang.en") }}</option>
-      <option value="uk"{% if lang == "uk" %} selected{% endif %}>{{ _("lang.uk") }}</option>
-    </select>
-    <button type="submit">{{ _("setup.submit") }}</button>
+    <input type="hidden" name="theme" id="setup-theme-input" value="{{ theme }}">
+    <input type="hidden" name="skip_chat" id="setup-skip-chat" value="0">
+    <input type="hidden" name="skip_embeddings" id="setup-skip-embeddings" value="0">
+
+    {# --- Step 1: Account, Language & Theme --- #}
+    <section class="lb-wizard-panel" data-wizard-step="1">
+      <div class="lb-wizard-field">
+        <label for="username">{{ _("setup.username") }}</label>
+        <input id="username"
+               class="lb-setting-input"
+               name="username"
+               maxlength="64"
+               autocomplete="username"
+               required
+               value="{{ username }}">
+        <p class="lb-wizard-inline-error" id="setup-username-err" role="alert" hidden></p>
+      </div>
+
+      <div class="lb-wizard-field">
+        <label for="password">{{ _("setup.password") }}</label>
+        <input id="password"
+               class="lb-setting-input"
+               name="password"
+               type="password"
+               minlength="8"
+               autocomplete="new-password"
+               required>
+        <p class="hint">{{ _("setup.password_hint") }}</p>
+        <p class="lb-wizard-inline-error" id="setup-password-err" role="alert" hidden></p>
+      </div>
+
+      <div class="lb-wizard-field">
+        <label for="lang">{{ _("setup.language") }}</label>
+        <select id="lang" class="lb-setting-input" name="lang">
+          <option value="en"{% if lang == "en" %} selected{% endif %}>{{ _("lang.en") }}</option>
+          <option value="uk"{% if lang == "uk" %} selected{% endif %}>{{ _("lang.uk") }}</option>
+        </select>
+      </div>
+
+      <div class="lb-wizard-actions">
+        <button type="button" class="lb-btn lb-btn-primary" id="setup-step1-next">
+          {{ _("setup.next") }}
+        </button>
+      </div>
+    </section>
+
+    {# --- Step 2: Chat Model (skippable) --- #}
+    <section class="lb-wizard-panel" data-wizard-step="2" hidden>
+      <div class="lb-wizard-section-head">
+        <h2>{{ _("setup.step2.title") }}</h2>
+        <span class="lb-setting-badge">{{ _("setup.optional_badge") }}</span>
+      </div>
+      <p class="lb-wizard-desc">{{ _("setup.step2.intro") }}</p>
+
+      <div class="lb-wizard-field">
+        <label for="setup-chat-provider">{{ _("settings.chat_provider") }}</label>
+        <select id="setup-chat-provider" class="lb-setting-input" name="chat_provider">
+          {% for prov in chat_providers %}
+          <option value="{{ prov.id }}">{{ prov.label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="lb-wizard-field">
+        <label for="setup-chat-base-url">{{ _("settings.chat_base_url") }}</label>
+        <input id="setup-chat-base-url"
+               class="lb-setting-input"
+               name="chat_base_url"
+               type="text"
+               inputmode="url"
+               placeholder="http://127.0.0.1:8080/v1">
+      </div>
+
+      <div class="lb-wizard-field">
+        <label for="setup-chat-api-key">{{ _("settings.chat_api_key") }}</label>
+        <input id="setup-chat-api-key"
+               class="lb-setting-input"
+               name="chat_api_key"
+               type="password"
+               autocomplete="new-password"
+               placeholder="{{ _('settings.not_set') }}">
+      </div>
+
+      <div class="lb-wizard-field">
+        <label for="setup-chat-model-id">{{ _("settings.chat_model_id") }}</label>
+        <div class="lb-wizard-model-row">
+          <input id="setup-chat-model-id"
+                 class="lb-setting-input"
+                 name="chat_model_id"
+                 type="text"
+                 placeholder="qwen2.5-14b-instruct">
+          <button type="button"
+                  class="lb-btn lb-btn-compact"
+                  id="setup-chat-fetch-models"
+                  data-setup-fetch="chat">{{ _("settings.fetch_models") }}</button>
+        </div>
+      </div>
+
+      <div class="lb-wizard-test-row">
+        <button type="button"
+                class="lb-btn lb-btn-compact"
+                id="setup-chat-test"
+                data-setup-test="chat">{{ _("settings.test") }}</button>
+        <span class="lb-settings-status" id="setup-chat-status" role="status" aria-live="polite"></span>
+      </div>
+
+      <div class="lb-wizard-actions">
+        <button type="button" class="lb-btn lb-btn-subtle" id="setup-step2-back">
+          {{ _("setup.back") }}
+        </button>
+        <div class="lb-wizard-actions-right">
+          <button type="button" class="lb-btn lb-btn-subtle" id="setup-step2-skip">
+            {{ _("setup.skip") }}
+          </button>
+          <button type="button" class="lb-btn lb-btn-primary" id="setup-step2-next">
+            {{ _("setup.next") }}
+          </button>
+        </div>
+      </div>
+    </section>
+
+    {# --- Step 3: Embedding Model & Context Budget (skippable) --- #}
+    <section class="lb-wizard-panel" data-wizard-step="3" hidden>
+      <div class="lb-wizard-section-head">
+        <h2>{{ _("setup.step3.title") }}</h2>
+        <span class="lb-setting-badge">{{ _("setup.optional_badge") }}</span>
+      </div>
+      <p class="lb-settings-notice" role="note">{{ _("setup.step3.note") }}</p>
+
+      <div class="lb-wizard-field">
+        <label for="setup-embedding-provider">{{ _("settings.embedding_provider") }}</label>
+        <select id="setup-embedding-provider" class="lb-setting-input" name="embedding_provider">
+          {% for prov in embedding_providers %}
+          <option value="{{ prov.id }}">{{ prov.label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="lb-wizard-field">
+        <label for="setup-embedding-base-url">{{ _("settings.embedding_base_url") }}</label>
+        <input id="setup-embedding-base-url"
+               class="lb-setting-input"
+               name="embedding_base_url"
+               type="text"
+               inputmode="url"
+               placeholder="http://127.0.0.1:8081/v1">
+      </div>
+
+      <div class="lb-wizard-field">
+        <label for="setup-embedding-api-key">{{ _("settings.embedding_api_key") }}</label>
+        <input id="setup-embedding-api-key"
+               class="lb-setting-input"
+               name="embedding_api_key"
+               type="password"
+               autocomplete="new-password"
+               placeholder="{{ _('settings.not_set') }}">
+      </div>
+
+      <div class="lb-wizard-field">
+        <label for="setup-embedding-model-id">{{ _("settings.embedding_model_id") }}</label>
+        <div class="lb-wizard-model-row">
+          <input id="setup-embedding-model-id"
+                 class="lb-setting-input"
+                 name="embedding_model_id"
+                 type="text"
+                 placeholder="bge-m3">
+          <button type="button"
+                  class="lb-btn lb-btn-compact"
+                  id="setup-embedding-fetch-models"
+                  data-setup-fetch="embeddings">{{ _("settings.fetch_models") }}</button>
+        </div>
+      </div>
+
+      <div class="lb-wizard-test-row">
+        <button type="button"
+                class="lb-btn lb-btn-compact"
+                id="setup-embedding-test"
+                data-setup-test="embeddings">{{ _("settings.test") }}</button>
+        <span class="lb-settings-status" id="setup-embeddings-status" role="status" aria-live="polite"></span>
+      </div>
+
+      <div class="lb-wizard-field lb-wizard-budget-field">
+        <label for="setup-context-budget">{{ _("settings.prompt_context_budget") }}</label>
+        <span class="lb-setting-subhint">{{ _("settings.prompt_context_budget_hint") }}</span>
+        <input id="setup-context-budget"
+               class="lb-setting-input"
+               name="prompt_context_budget"
+               type="number"
+               min="{{ budget_min }}"
+               max="{{ budget_max }}"
+               value="{{ default_context_budget }}">
+        <p class="lb-context-budget-warning"
+           id="setup-context-budget-warning"
+           role="alert"
+           data-threshold="262144"
+           hidden>{{ _("settings.prompt_context_budget_warning") }}</p>
+      </div>
+
+      <div class="lb-wizard-actions">
+        <button type="button" class="lb-btn lb-btn-subtle" id="setup-step3-back">
+          {{ _("setup.back") }}
+        </button>
+        <div class="lb-wizard-actions-right">
+          <button type="button" class="lb-btn lb-btn-subtle" id="setup-step3-skip">
+            {{ _("setup.skip_and_finish") }}
+          </button>
+          <button type="submit" class="lb-btn lb-btn-primary" id="setup-submit-btn">
+            {{ _("setup.submit") }}
+          </button>
+        </div>
+      </div>
+    </section>
   </form>
 </div>
+
+<dialog class="lb-dialog lb-model-dialog" id="lb-setup-model-picker" aria-labelledby="lb-setup-picker-title">
+  <div class="lb-dialog-card lb-model-dialog-card">
+    <div class="lb-model-dialog-head">
+      <div class="lb-model-dialog-title-wrap">
+        <h3 class="lb-dialog-title" id="lb-setup-picker-title">{{ _("settings.model_picker.title") }}</h3>
+        <span class="lb-setting-badge" id="lb-setup-picker-provider" hidden></span>
+      </div>
+      <button type="button" class="lb-btn lb-btn-subtle lb-btn-compact" id="lb-setup-picker-close"
+              aria-label="{{ _('settings.model_picker.close') }}">
+        {{ _("ui.close_symbol") }}
+      </button>
+    </div>
+
+    <div class="lb-model-toolbar">
+      <input type="search"
+             class="lb-setting-input lb-model-search"
+             id="lb-setup-picker-search"
+             placeholder="{{ _('settings.model_picker.search_placeholder') }}"
+             autocomplete="off">
+      <button type="button"
+              class="lb-toggle-btn lb-model-free-toggle"
+              id="lb-setup-picker-free"
+              aria-pressed="false"
+              hidden>{{ _("settings.model_picker.free_only") }}</button>
+      <span class="lb-model-count" id="lb-setup-picker-count"></span>
+    </div>
+
+    <p class="lb-settings-notice" id="lb-setup-picker-fallback" hidden>
+      {{ _("settings.model_picker.fallback_notice") }}
+    </p>
+
+    <div class="lb-model-list" id="lb-setup-picker-list" role="listbox"></div>
+    <p class="lb-model-empty" id="lb-setup-picker-empty" hidden>{{ _("settings.model_picker.empty") }}</p>
+    <p class="lb-model-hint">{{ _("settings.model_picker.manual_hint") }}</p>
+  </div>
+</dialog>
+
+<script type="application/json" id="setup-provider-registry">{{ provider_registry|tojson }}</script>
+<script>
+  (function () {
+    var root = document.getElementById("lb-setup-wizard");
+    var form = document.getElementById("lb-setup-form");
+    if (!root || !form) return;
+
+    var registryEl = document.getElementById("setup-provider-registry");
+    var rawRegistry = { chat: [], embeddings: [] };
+    if (registryEl) {
+      try {
+        rawRegistry = JSON.parse(registryEl.textContent || "{}") || rawRegistry;
+      } catch (_err) {}
+    }
+
+    var providersByKind = { chat: {}, embeddings: {} };
+    ["chat", "embeddings"].forEach(function (kind) {
+      var list = Array.isArray(rawRegistry[kind]) ? rawRegistry[kind] : [];
+      list.forEach(function (spec) {
+        if (spec && spec.id) providersByKind[kind][spec.id] = spec;
+      });
+    });
+
+    function getProviderSpec(kind, providerId) {
+      var map = providersByKind[kind] || {};
+      return map[providerId] || map.openai_compatible || null;
+    }
+
+    // -- Live theme toggle inside wizard card ---------------------------------
+    var themeInput = document.getElementById("setup-theme-input");
+    var themeBtns = root.querySelectorAll(".lb-setup-theme-btn");
+    function syncSetupTheme(nextTheme) {
+      var resolved = nextTheme === "dark" ? "dark" : "light";
+      if (typeof window.lbApplyTheme === "function") {
+        window.lbApplyTheme(resolved);
+      } else {
+        document.documentElement.dataset.theme = resolved;
+      }
+      if (themeInput) themeInput.value = resolved;
+      themeBtns.forEach(function (b) {
+        b.setAttribute("aria-pressed", b.dataset.setupTheme === resolved ? "true" : "false");
+      });
+      var body = new URLSearchParams();
+      body.set("theme", resolved);
+      body.set("csrf_token", window._csrfToken());
+      fetch("/theme", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: body.toString()
+      }).catch(function () {});
+    }
+    themeBtns.forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        syncSetupTheme(btn.dataset.setupTheme || "light");
+      });
+    });
+
+    // -- Stepper navigation & inline Step 1 validation ------------------------
+    var currentStep = 1;
+    var panels = root.querySelectorAll("[data-wizard-step]");
+    var indicators = root.querySelectorAll("[data-step-indicator]");
+    var usernameInput = document.getElementById("username");
+    var passwordInput = document.getElementById("password");
+    var usernameErr = document.getElementById("setup-username-err");
+    var passwordErr = document.getElementById("setup-password-err");
+    var skipChatInput = document.getElementById("setup-skip-chat");
+    var skipEmbInput = document.getElementById("setup-skip-embeddings");
+
+    function showStep(step) {
+      currentStep = step;
+      panels.forEach(function (p) {
+        p.hidden = Number(p.dataset.wizardStep) !== step;
+      });
+      indicators.forEach(function (ind) {
+        var n = Number(ind.dataset.stepIndicator);
+        ind.classList.toggle("is-active", n === step);
+        ind.classList.toggle("is-done", n < step);
+      });
+    }
+
+    function validateStep1() {
+      var ok = true;
+      var uVal = usernameInput ? usernameInput.value.trim() : "";
+      var pVal = passwordInput ? passwordInput.value : "";
+      if (!uVal || uVal.length > 64) {
+        if (usernameErr) {
+          usernameErr.textContent = window._("setup.error.username");
+          usernameErr.hidden = false;
+        }
+        if (usernameInput) usernameInput.classList.add("is-invalid");
+        ok = false;
+      } else {
+        if (usernameErr) {
+          usernameErr.textContent = "";
+          usernameErr.hidden = true;
+        }
+        if (usernameInput) usernameInput.classList.remove("is-invalid");
+      }
+      if (pVal.length < 8) {
+        if (passwordErr) {
+          passwordErr.textContent = window._("setup.error.password_too_short");
+          passwordErr.hidden = false;
+        }
+        if (passwordInput) passwordInput.classList.add("is-invalid");
+        ok = false;
+      } else {
+        if (passwordErr) {
+          passwordErr.textContent = "";
+          passwordErr.hidden = true;
+        }
+        if (passwordInput) passwordInput.classList.remove("is-invalid");
+      }
+      return ok;
+    }
+
+    if (usernameInput) {
+      usernameInput.addEventListener("input", function () {
+        if (usernameErr && !usernameErr.hidden) validateStep1();
+      });
+    }
+    if (passwordInput) {
+      passwordInput.addEventListener("input", function () {
+        if (passwordErr && !passwordErr.hidden) validateStep1();
+      });
+    }
+
+    var step1Next = document.getElementById("setup-step1-next");
+    var step2Back = document.getElementById("setup-step2-back");
+    var step2Skip = document.getElementById("setup-step2-skip");
+    var step2Next = document.getElementById("setup-step2-next");
+    var step3Back = document.getElementById("setup-step3-back");
+    var step3Skip = document.getElementById("setup-step3-skip");
+
+    if (step1Next) {
+      step1Next.addEventListener("click", function () {
+        if (validateStep1()) showStep(2);
+      });
+    }
+    if (step2Back) {
+      step2Back.addEventListener("click", function () { showStep(1); });
+    }
+    if (step2Skip) {
+      step2Skip.addEventListener("click", function () {
+        if (skipChatInput) skipChatInput.value = "1";
+        showStep(3);
+      });
+    }
+    if (step2Next) {
+      step2Next.addEventListener("click", function () {
+        if (skipChatInput) skipChatInput.value = "0";
+        showStep(3);
+      });
+    }
+    if (step3Back) {
+      step3Back.addEventListener("click", function () { showStep(2); });
+    }
+    if (step3Skip) {
+      step3Skip.addEventListener("click", function () {
+        if (skipEmbInput) skipEmbInput.value = "1";
+        if (!validateStep1()) {
+          showStep(1);
+          return;
+        }
+        form.submit();
+      });
+    }
+
+    form.addEventListener("submit", function (ev) {
+      if (!validateStep1()) {
+        ev.preventDefault();
+        showStep(1);
+      }
+    });
+
+    // -- Provider URL auto-fill for Step 2 & Step 3 ---------------------------
+    var fieldMap = {
+      chat: {
+        provider: document.getElementById("setup-chat-provider"),
+        url: document.getElementById("setup-chat-base-url"),
+        key: document.getElementById("setup-chat-api-key"),
+        model: document.getElementById("setup-chat-model-id"),
+        status: document.getElementById("setup-chat-status"),
+        localPlaceholder: "http://127.0.0.1:8080/v1",
+        prefix: "chat_"
+      },
+      embeddings: {
+        provider: document.getElementById("setup-embedding-provider"),
+        url: document.getElementById("setup-embedding-base-url"),
+        key: document.getElementById("setup-embedding-api-key"),
+        model: document.getElementById("setup-embedding-model-id"),
+        status: document.getElementById("setup-embeddings-status"),
+        localPlaceholder: "http://127.0.0.1:8081/v1",
+        prefix: "embedding_"
+      }
+    };
+
+    ["chat", "embeddings"].forEach(function (kind) {
+      var refs = fieldMap[kind];
+      if (!refs.provider || !refs.url || !refs.model) return;
+      var prevId = refs.provider.value || "openai_compatible";
+      refs.provider.addEventListener("change", function () {
+        var nextId = refs.provider.value || "openai_compatible";
+        var prevSpec = getProviderSpec(kind, prevId);
+        var nextSpec = getProviderSpec(kind, nextId);
+        if (nextSpec) {
+          if (nextSpec.default_base_url) {
+            refs.url.value = nextSpec.default_base_url;
+          } else if (prevSpec && prevSpec.default_base_url && refs.url.value.trim() === prevSpec.default_base_url) {
+            refs.url.value = "";
+          }
+          refs.url.placeholder = nextSpec.default_base_url || refs.localPlaceholder;
+          refs.model.placeholder = nextSpec.model_placeholder || "";
+        }
+        prevId = nextId;
+      });
+    });
+
+    // -- Live high-context budget warning in Step 3 ---------------------------
+    var budgetInput = document.getElementById("setup-context-budget");
+    var budgetWarn = document.getElementById("setup-context-budget-warning");
+    if (budgetInput && budgetWarn) {
+      var warnLimit = parseInt(budgetWarn.dataset.threshold || "262144", 10);
+      function checkBudgetWarn() {
+        var val = parseInt(budgetInput.value, 10);
+        budgetWarn.hidden = Number.isNaN(val) || val <= warnLimit;
+      }
+      budgetInput.addEventListener("input", checkBudgetWarn);
+      budgetInput.addEventListener("change", checkBudgetWarn);
+      checkBudgetWarn();
+    }
+
+    // -- Pre-setup Models picker & Test connection ----------------------------
+    function setStepStatus(kind, text, state) {
+      var el = fieldMap[kind] && fieldMap[kind].status;
+      if (!el) return;
+      el.textContent = text || "";
+      el.className = "lb-settings-status" + (state ? " lb-status-" + state : "");
+    }
+
+    function collectKindPayload(kind) {
+      var refs = fieldMap[kind];
+      var p = refs.prefix;
+      var out = {};
+      if (refs.provider) out[p + "provider"] = refs.provider.value;
+      if (refs.url) out[p + "base_url"] = refs.url.value;
+      if (refs.key) out[p + "api_key"] = refs.key.value;
+      if (refs.model) out[p + "model_id"] = refs.model.value;
+      return out;
+    }
+
+    var pickerDialog = document.getElementById("lb-setup-model-picker");
+    var pickerProviderEl = document.getElementById("lb-setup-picker-provider");
+    var pickerCloseBtn = document.getElementById("lb-setup-picker-close");
+    var pickerSearchEl = document.getElementById("lb-setup-picker-search");
+    var pickerFreeBtn = document.getElementById("lb-setup-picker-free");
+    var pickerCountEl = document.getElementById("lb-setup-picker-count");
+    var pickerFallbackEl = document.getElementById("lb-setup-picker-fallback");
+    var pickerListEl = document.getElementById("lb-setup-picker-list");
+    var pickerEmptyEl = document.getElementById("lb-setup-picker-empty");
+    var pickerState = { kind: null, models: [], freeOnly: false };
+
+    function renderSetupPickerList() {
+      if (!pickerListEl) return;
+      var q = (pickerSearchEl ? pickerSearchEl.value : "").trim().toLowerCase();
+      var tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+      var filtered = pickerState.models.filter(function (m) {
+        if (pickerState.freeOnly && !m.is_free) return false;
+        if (!tokens.length) return true;
+        var hay = ((m.id || "") + " " + (m.name || "")).toLowerCase();
+        return tokens.every(function (t) { return hay.indexOf(t) !== -1; });
+      });
+      if (pickerCountEl) pickerCountEl.textContent = filtered.length + " / " + pickerState.models.length;
+      pickerListEl.textContent = "";
+      if (!filtered.length) {
+        if (pickerEmptyEl) pickerEmptyEl.hidden = false;
+        return;
+      }
+      if (pickerEmptyEl) pickerEmptyEl.hidden = true;
+      var frag = document.createDocumentFragment();
+      filtered.slice(0, 250).forEach(function (item) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "lb-model-item";
+        btn.setAttribute("role", "option");
+        var row = document.createElement("div");
+        row.className = "lb-model-item-main";
+        var idSpan = document.createElement("span");
+        idSpan.className = "lb-model-id";
+        idSpan.textContent = item.id;
+        row.appendChild(idSpan);
+        if (item.is_free) {
+          var badge = document.createElement("span");
+          badge.className = "lb-model-free-badge";
+          badge.textContent = window._("settings.model_picker.free_badge");
+          row.appendChild(badge);
+        }
+        btn.appendChild(row);
+        btn.addEventListener("click", function () {
+          var refs = pickerState.kind && fieldMap[pickerState.kind];
+          if (refs && refs.model) {
+            refs.model.value = item.id;
+          }
+          if (pickerDialog && pickerDialog.open) pickerDialog.close();
+        });
+        frag.appendChild(btn);
+      });
+      pickerListEl.appendChild(frag);
+    }
+
+    function openSetupPicker(kind, providerId, models, isFallback) {
+      if (!pickerDialog) return;
+      var spec = getProviderSpec(kind, providerId);
+      pickerState.kind = kind;
+      pickerState.models = models;
+      pickerState.freeOnly = false;
+      if (pickerProviderEl) {
+        if (spec && spec.label) {
+          pickerProviderEl.textContent = spec.label;
+          pickerProviderEl.hidden = false;
+        } else {
+          pickerProviderEl.hidden = true;
+        }
+      }
+      var hasFree = models.some(function (m) { return Boolean(m.is_free); });
+      if (pickerFreeBtn) {
+        pickerFreeBtn.hidden = !((spec && spec.supports_free_filter) || hasFree);
+        pickerFreeBtn.setAttribute("aria-pressed", "false");
+      }
+      if (pickerFallbackEl) pickerFallbackEl.hidden = !isFallback;
+      if (pickerSearchEl) pickerSearchEl.value = "";
+      renderSetupPickerList();
+      if (typeof pickerDialog.showModal === "function") {
+        if (!pickerDialog.open) pickerDialog.showModal();
+      } else {
+        pickerDialog.setAttribute("open", "");
+      }
+      if (pickerSearchEl) pickerSearchEl.focus();
+    }
+
+    if (pickerCloseBtn && pickerDialog) {
+      pickerCloseBtn.addEventListener("click", function () { pickerDialog.close(); });
+    }
+    if (pickerDialog) {
+      pickerDialog.addEventListener("click", function (ev) {
+        if (ev.target === pickerDialog) pickerDialog.close();
+      });
+    }
+    if (pickerSearchEl) {
+      pickerSearchEl.addEventListener("input", renderSetupPickerList);
+    }
+    if (pickerFreeBtn) {
+      pickerFreeBtn.addEventListener("click", function () {
+        pickerState.freeOnly = !pickerState.freeOnly;
+        pickerFreeBtn.setAttribute("aria-pressed", pickerState.freeOnly ? "true" : "false");
+        renderSetupPickerList();
+      });
+    }
+
+    root.querySelectorAll("[data-setup-fetch]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var kind = btn.dataset.setupFetch;
+        setStepStatus(kind, window._("settings.fetching_models"), "");
+        fetch("/api/setup/models/" + encodeURIComponent(kind), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": window._csrfToken()
+          },
+          body: JSON.stringify(collectKindPayload(kind))
+        })
+          .then(function (res) {
+            return res.json().catch(function () { return {}; }).then(function (data) {
+              return { ok: res.ok, data: data };
+            });
+          })
+          .then(function (result) {
+            var data = result.data || {};
+            var models = Array.isArray(data.models) ? data.models : [];
+            if (result.ok && data.ok && models.length > 0) {
+              setStepStatus(kind, window._("settings.models_found") + ": " + models.length, "ok");
+              openSetupPicker(kind, data.provider || "openai_compatible", models, Boolean(data.is_fallback));
+            } else if (result.ok && data.ok) {
+              setStepStatus(kind, window._("settings.no_models_found"), "");
+            } else {
+              setStepStatus(kind, data.message || data.detail || window._("settings.test.failed"), "error");
+            }
+          })
+          .catch(function () {
+            setStepStatus(kind, window._("settings.test.failed"), "error");
+          });
+      });
+    });
+
+    root.querySelectorAll("[data-setup-test]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var kind = btn.dataset.setupTest;
+        setStepStatus(kind, window._("settings.testing"), "");
+        fetch("/api/setup/test/" + encodeURIComponent(kind), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": window._csrfToken()
+          },
+          body: JSON.stringify(collectKindPayload(kind))
+        })
+          .then(function (res) {
+            return res.json().catch(function () { return {}; }).then(function (data) {
+              return { ok: res.ok, data: data };
+            });
+          })
+          .then(function (result) {
+            var data = result.data || {};
+            if (result.ok && data.ok) {
+              var msg = data.message || window._("settings.test.ok");
+              if (data.dim) msg += " (dim=" + data.dim + ")";
+              if (data.model_id && fieldMap[kind] && fieldMap[kind].model && !fieldMap[kind].model.value.trim()) {
+                fieldMap[kind].model.value = data.model_id;
+              }
+              setStepStatus(kind, msg, "ok");
+            } else {
+              var errMsg = data.message || data.detail || window._("settings.test.failed");
+              if (data.detail && data.detail !== errMsg && data.message) {
+                errMsg += ": " + data.detail;
+              }
+              setStepStatus(kind, errMsg, "error");
+            }
+          })
+          .catch(function () {
+            setStepStatus(kind, window._("settings.test.failed"), "error");
+          });
+      });
+    });
+  })();
+</script>
 {% endblock %}

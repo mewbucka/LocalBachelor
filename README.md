@@ -11,7 +11,7 @@ Source of truth: `architecture.md`. Process: `roadmap.md`.
 
 ## Requirements
 
-- Python 3.12
+- Python 3.12–3.14 (`>=3.12,<3.15`; works out of the box on Debian 13's system Python 3.13 as well as 3.12)
 - Pinned core dependencies installed by `pip install -e ".[dev]"` include
   `sqlite-vec` (vector KNN), `pypdf` (PDF text extraction), `python-docx`
   (DOCX extraction), and `trafilatura` (HTML/article extraction).
@@ -19,7 +19,23 @@ Source of truth: `architecture.md`. Process: `roadmap.md`.
   embeddings) and/or SearXNG — see [Sidecar recipes](#sidecar-recipes).
   DuckDuckGo search needs no server at all.
 
-## First run
+## Quick install & update (Linux — 1 command)
+
+On a Linux server (Debian/Ubuntu/etc.), install or update without manually editing `config.yaml`:
+
+```sh
+# Fresh install (detects Python >=3.12 or installs uv + 3.12, generates keys & config.yaml,
+# runs migrations, optionally sets up systemd service, and checks /healthz)
+./scripts/install.sh
+
+# Later updates (stops systemd service if active, fast-forward pulls origin/main,
+# updates .venv dependencies, runs migrations, restarts service, checks /healthz)
+./scripts/install.sh --update
+```
+
+Then open the printed URL in your browser to complete the 3-step Setup Wizard (admin account, optional chat provider, optional embedding provider & context budget).
+
+## First run (manual)
 
 1. Create a virtualenv and install:
 

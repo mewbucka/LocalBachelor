@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "local-bachelor"
 version = "0.1.0"
 description = "Local-first, multi-user RAG research assistant with grounded, citation-validated answers"
-requires-python = ">=3.12,<3.13"
+requires-python = ">=3.12,<3.15"
 dependencies = [
     "fastapi==0.162.0",
     "uvicorn==0.54.0",
