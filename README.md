@@ -346,25 +346,34 @@ to confirm the instance is serving.
   tier; they are excluded from recall.
 
 Convention: `expected.chunk_ids` / `expected.source_ids` use stable document
-anchors (`<doc-stem>#<section>`, e.g. `en_bear_monitoring#2`) because the
-sample documents are not ingested into a live DB yet. The eval runner
-(task 4.4) resolves the anchors to real chunk/source ids after ingestion.
+anchors (`<doc-stem>#<section>`, e.g. `en_bear_monitoring#2`). The eval
+runner resolves anchors to active chunk/source IDs after ingesting
+`evals/docs/` into an isolated temporary database and writes versioned JSON
+runs matching `architecture.md` §16 (gitignored under `evals/runs/`):
+
+```sh
+# Run retrieval evaluation with offline deterministic hash embeddings
+.venv/bin/python scripts/run_evals.py --output-dir evals/runs --run-id baseline
+
+# Benchmark alternate chunking / RRF parameters and compare runs
+.venv/bin/python scripts/run_evals.py --chunk-target 250 --chunk-overlap 40 --rrf-k 30 --run-id exp1
+.venv/bin/python scripts/run_evals.py --compare evals/runs/baseline.json evals/runs/exp1.json
+```
 
 ## Status
 
-Phases 0, 1, 2 (MVP scope), and 3 (sources & ingestion) are complete:
-- Phase 3 delivers the relational + FTS5 (`unicode61`) + `sqlite-vec` (`vec0`)
-  schema (migration `0003`), owner-scoped Projects CRUD + live sidebar UI,
-  PDF/DOCX/MD/TXT/HTML extractors with the locked SSRF URL fetch guard,
-  recursive heading-aware chunking with parent links, the in-process DB-backed
-  ingestion worker with atomic `attempt_token` claims and crash reclaim,
-  `SQLiteVecStore` + batched embeddings (never holding SQLite write locks
-  during embedding HTTP calls), multipart file upload (25 MiB limit,
-  `X-CSRF-Token` header) + URL ingestion + Sources pane UI & chunk highlight
-  viewer, and atomic per-source index lifecycle with immediate GC of
-  retired/abandoned build rows.
+Phases 0, 1, 2 (MVP scope), 3 (sources & ingestion), and 4 (retrieval &
+retrieval eval) are complete:
+- Phase 4 delivers hybrid retrieval combining FTS5 BM25 (`unicode61`) +
+  `SQLiteVecStore` cosine KNN via RRF (`k = 60`), strict owner/project and
+  `sources.active_index_version = chunks.index_version` filtering, parent
+  chunk expansion with parent deduplication, settings-driven `top_k`, the
+  owner-scoped `POST /api/retrieval` debug trace endpoint, UA+EN eval
+  fixtures with `recall@5`/`recall@10` assertions, the versioned JSON eval
+  runner & comparison CLI (`scripts/run_evals.py`), and the pluggable
+  `Reranker` protocol with v1 `IdentityReranker` stub.
 
 See `roadmap.md` for the full task list and `architecture.md` for all
-normative contracts. Phase 4 (retrieval & retrieval eval) is next; post-MVP
-provider adapters (tasks 2.8–2.11) remain deferred until after the MVP
-checkpoint.
+normative contracts. Phase 5 (grounded chat, citations, provenance) is next;
+post-MVP provider adapters (tasks 2.8–2.11) remain deferred until after the
+MVP checkpoint.

@@ -186,7 +186,7 @@ Tasks marked (post-MVP) may land after.
 - [x] 4.4 Eval runner: versioned JSON runs for chunking/retrieval
       comparison.
 - [x] 4.5 Reranker interface stub.
-- [ ] 4.6 Docs sync.
+- [x] 4.6 Docs sync.
 
 ## Phase 5 — Grounded chat, citations, provenance
 
