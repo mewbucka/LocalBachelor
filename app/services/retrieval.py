@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from sqlalchemy import select, text
 from sqlalchemy.engine import Engine
@@ -29,6 +29,7 @@ from app.core.settings_registry import SETTING_SPECS, resolve_effective_value
 from app.db.vec import vec_table_name
 from app.models import Chunk, IndexBuild, Source, User
 from app.providers.embeddings.base import EmbeddingProvider, EmbeddingProviderError
+from app.providers.reranker import IdentityReranker, Reranker
 from app.providers.vectorstore import SQLiteVecStore, list_vec_tables
 from app.repositories.projects import ProjectRepository
 from app.repositories.settings import SettingsRepository
@@ -420,6 +421,7 @@ async def retrieve(
     rrf_k: int = DEFAULT_RRF_K,
     parent_expansion: bool = True,
     dedupe_by_parent: bool = True,
+    reranker: Reranker | None = None,
 ) -> RetrievalResult:
     """Execute hybrid retrieval (BM25 + vector KNN -> RRF -> parent expansion + dedupe).
 
@@ -629,7 +631,11 @@ async def retrieve(
             )
         )
 
-    final_chunks = expanded_chunks[:resolved_top_k]
+    active_reranker = reranker if reranker is not None else IdentityReranker()
+    reranked = await active_reranker.rerank(query, expanded_chunks)
+    final_chunks = [
+        replace(chunk, rank=idx) for idx, chunk in enumerate(reranked[:resolved_top_k], start=1)
+    ]
     index_versions = {c.source_id: c.index_version for c in final_chunks}
 
     return RetrievalResult(

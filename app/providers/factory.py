@@ -8,6 +8,7 @@ import httpx
 
 from app.providers.chat import ChatProvider, OpenAICompatibleChatProvider
 from app.providers.embeddings import EmbeddingProvider, OpenAICompatibleEmbeddingProvider
+from app.providers.reranker import IdentityReranker, Reranker
 from app.providers.search import (
     DuckDuckGoSearchProvider,
     SearchProvider,
@@ -73,3 +74,9 @@ def build_search_provider(
             transport=transport,
         )
     return DuckDuckGoSearchProvider(transport=transport)
+
+
+def build_reranker(config: Mapping[str, object] | None = None) -> Reranker:
+    """Build the configured reranker (v1: identity stub; v2: pluggable rerankers)."""
+    del config
+    return IdentityReranker()
