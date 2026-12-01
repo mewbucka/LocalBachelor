@@ -181,7 +181,7 @@ Tasks marked (post-MVP) may land after.
 - [x] 4.1 Hybrid KNN+BM25 → RRF; parent expansion + dedupe; active
       index_version filter; top_k settings.
 - [x] 4.2 Retrieval debug API: scores + fusion trace.
-- [ ] 4.3 Eval fixtures UA+EN (exact names, paraphrase, multi-source,
+- [x] 4.3 Eval fixtures UA+EN (exact names, paraphrase, multi-source,
       unanswerable) + recall@5/10 assertions.
 - [ ] 4.4 Eval runner: versioned JSON runs for chunking/retrieval
       comparison.
