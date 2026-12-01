@@ -8,7 +8,7 @@ API keys are optional so local servers work keyless.
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 
 import httpx
 
@@ -20,8 +20,11 @@ from app.providers.chat.base import (
 )
 from app.providers.common import (
     ConnectionStatus,
+    ModelInfo,
+    ModelListResult,
     estimate_tokens_fallback,
     normalize_base_url,
+    parse_openai_model_items,
 )
 
 _DEFAULT_TIMEOUT = 60.0
@@ -61,12 +64,20 @@ class OpenAICompatibleChatProvider:
         model_id: str,
         api_key: str | None = None,
         *,
+        extra_headers: Mapping[str, str] | None = None,
+        models_path: str = "/models",
+        fallback_models: Sequence[ModelInfo] = (),
+        verify_completion: bool = False,
         timeout: float = _DEFAULT_TIMEOUT,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._base_url = _normalize_base_url(base_url)
         self._model_id = model_id.strip()
         self._api_key = api_key.strip() if api_key else None
+        self._extra_headers = dict(extra_headers) if extra_headers else {}
+        self._models_path = models_path if models_path.startswith("/") else f"/{models_path}"
+        self._fallback_models = tuple(fallback_models)
+        self._verify_completion = verify_completion
         self._timeout = timeout
         self._transport = transport
         self._version: str | None = None
@@ -81,6 +92,7 @@ class OpenAICompatibleChatProvider:
 
     def _headers(self, *, accept: str) -> dict[str, str]:
         headers = {"Accept": accept}
+        headers.update(self._extra_headers)
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
         return headers
@@ -138,11 +150,22 @@ class OpenAICompatibleChatProvider:
                         raise ChatProviderError(
                             "auth_error", msg, status_code=response.status_code
                         )
+                    if response.status_code == 429:
+                        body = await response.aread()
+                        msg = _extract_error_message(body, "HTTP 429")
+                        raise ChatProviderError(
+                            "rate_limited", msg, status_code=response.status_code
+                        )
                     if response.status_code >= 400:
                         body = await response.aread()
                         msg = _extract_error_message(body, f"HTTP {response.status_code}")
+                        code = (
+                            "model_not_found"
+                            if response.status_code == 404 and "model" in msg.lower()
+                            else "http_error"
+                        )
                         raise ChatProviderError(
-                            "http_error", msg, status_code=response.status_code
+                            code, msg, status_code=response.status_code
                         )
 
                     async for raw_line in response.aiter_lines():
@@ -238,19 +261,80 @@ class OpenAICompatibleChatProvider:
             completion_tokens=completion_tokens,
         )
 
-    async def test_connection(self) -> ConnectionStatus:
-        """Probe ``GET /models`` (falling back to a 1-token stream on 404/405).
+    async def list_models(self) -> ModelListResult:
+        """Query ``GET {models_path}`` and return parsed model metadata without raising."""
+        if not self._base_url:
+            return ModelListResult(
+                ok=False, error="not_configured", detail="base_url is required"
+            )
 
-        When ``model_id`` is empty, queries ``GET /models`` and auto-discovers
-        available model IDs from the server instead of failing immediately.
+        probe_timeout = min(self._timeout, _TEST_TIMEOUT_CAP)
+        models_url = f"{self._base_url}{self._models_path}"
+        headers = self._headers(accept="application/json")
+
+        try:
+            async with self._make_client(timeout=probe_timeout) as client:
+                response = await client.get(models_url, headers=headers)
+        except httpx.TimeoutException as exc:
+            return ModelListResult(ok=False, error="timeout", detail=str(exc))
+        except httpx.HTTPError as exc:
+            return ModelListResult(ok=False, error="connection_error", detail=str(exc))
+
+        if response.status_code in (401, 403):
+            msg = _extract_error_message(response.content, f"HTTP {response.status_code}")
+            return ModelListResult(ok=False, error="auth_error", detail=msg)
+
+        if response.status_code == 429:
+            msg = _extract_error_message(response.content, "HTTP 429")
+            return ModelListResult(ok=False, error="rate_limited", detail=msg)
+
+        if response.status_code in (404, 405):
+            if self._fallback_models:
+                return ModelListResult(ok=True, models=self._fallback_models, is_fallback=True)
+            msg = _extract_error_message(response.content, f"HTTP {response.status_code}")
+            return ModelListResult(ok=False, error="http_error", detail=msg)
+
+        if response.status_code >= 400:
+            msg = _extract_error_message(response.content, f"HTTP {response.status_code}")
+            return ModelListResult(ok=False, error="http_error", detail=msg)
+
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            return ModelListResult(
+                ok=False,
+                error="invalid_response",
+                detail=f"Invalid JSON from {self._models_path}: {exc}",
+            )
+
+        if not isinstance(payload, dict):
+            return ModelListResult(
+                ok=False,
+                error="invalid_response",
+                detail=f"Unexpected {self._models_path} payload",
+            )
+
+        items = parse_openai_model_items(payload)
+        return ModelListResult(ok=True, models=items)
+
+    async def test_connection(self) -> ConnectionStatus:
+        """Probe provider reachability and model availability without raising.
+
+        For hosted OpenAI-compatible providers (``verify_completion=True``) with a
+        configured ``model_id``, performs a lightweight completion ping to verify
+        credentials and model routing end-to-end. For generic/local endpoints,
+        probes ``GET /models`` (falling back to a 1-token stream on 404/405).
         """
         if not self._base_url:
             return ConnectionStatus(
                 ok=False, error="not_configured", detail="base_url is required"
             )
 
+        if self._verify_completion and self._model_id:
+            return await self._probe_via_stream()
+
         probe_timeout = min(self._timeout, _TEST_TIMEOUT_CAP)
-        models_url = f"{self._base_url}/models"
+        models_url = f"{self._base_url}{self._models_path}"
         headers = self._headers(accept="application/json")
 
         try:
@@ -264,6 +348,10 @@ class OpenAICompatibleChatProvider:
         if response.status_code in (401, 403):
             msg = _extract_error_message(response.content, f"HTTP {response.status_code}")
             return ConnectionStatus(ok=False, error="auth_error", detail=msg)
+
+        if response.status_code == 429:
+            msg = _extract_error_message(response.content, "HTTP 429")
+            return ConnectionStatus(ok=False, error="rate_limited", detail=msg)
 
         if response.status_code in (404, 405):
             if not self._model_id:
@@ -288,16 +376,8 @@ class OpenAICompatibleChatProvider:
                 ok=False, error="invalid_response", detail="Unexpected /models payload"
             )
 
-        data = payload.get("data")
-        ids: list[str] = []
-        if isinstance(data, list) and data:
-            ids = [
-                item["id"].strip()
-                for item in data
-                if isinstance(item, dict)
-                and isinstance(item.get("id"), str)
-                and item["id"].strip()
-            ]
+        items = parse_openai_model_items(payload)
+        ids = [item.id for item in items]
 
         if not self._model_id:
             if ids:
@@ -334,11 +414,11 @@ class OpenAICompatibleChatProvider:
         )
 
     async def _probe_via_stream(self) -> ConnectionStatus:
-        """Fallback probe for servers that do not expose ``GET /models``."""
+        """Lightweight completion ping via SSE stream."""
         try:
             async for _event in self.stream(
                 [ChatMessage(role="user", content="ping")],
-                ChatParams(max_tokens=1, temperature=0.0),
+                ChatParams(max_tokens=16, temperature=0.0),
             ):
                 pass
         except ChatProviderError as exc:

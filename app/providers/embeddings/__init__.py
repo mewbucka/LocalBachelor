@@ -9,6 +9,7 @@ from app.providers.embeddings.base import (
     EmbeddingProviderError,
     l2_normalize,
 )
+from app.providers.embeddings.google import GoogleGeminiEmbeddingProvider
 from app.providers.embeddings.openai_compatible import OpenAICompatibleEmbeddingProvider
 
 __all__ = [
@@ -16,6 +17,7 @@ __all__ = [
     "EmbeddingKind",
     "EmbeddingProvider",
     "EmbeddingProviderError",
+    "GoogleGeminiEmbeddingProvider",
     "OpenAICompatibleEmbeddingProvider",
     "l2_normalize",
 ]

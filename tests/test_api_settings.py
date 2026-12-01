@@ -226,10 +226,12 @@ def test_get_settings_returns_every_registered_key(client):
     assert set(data) == {
         "theme",
         "top_k",
+        "chat_provider",
         "chat_base_url",
         "chat_model_id",
         "chat_api_key",
         "prompt_context_budget",
+        "embedding_provider",
         "embedding_base_url",
         "embedding_model_id",
         "embedding_api_key",
@@ -242,6 +244,8 @@ def test_get_settings_returns_every_registered_key(client):
         "chunk_overlap_tokens",
     }
     assert data["theme"] == {"value": "light", "source": "code_default"}
+    assert data["chat_provider"] == {"value": "openai_compatible", "source": "code_default"}
+    assert data["embedding_provider"] == {"value": "openai_compatible", "source": "code_default"}
     assert data["top_k"] == {"value": 5, "source": "code_default"}
     # an unset secret reads as null (never a leaked or masked value)
     assert data["chat_api_key"] == {"value": None, "source": "code_default"}

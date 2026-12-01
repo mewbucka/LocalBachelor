@@ -41,6 +41,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from app.providers.registry import CHAT_PROVIDER_IDS, EMBEDDING_PROVIDER_IDS
+
 SettingType = Literal["enum", "int", "str"]
 SettingScope = Literal["personal", "admin_default_only"]
 SettingSection = Literal["chat", "embeddings", "search", "ingestion", "ui"]
@@ -119,6 +121,14 @@ SETTING_SPECS: dict[str, SettingSpec] = {
         max=20,
     ),
     # --- Chat provider (personal, admin-default fallback) ---
+    "chat_provider": SettingSpec(
+        name="chat_provider",
+        type="enum",
+        default="openai_compatible",
+        scope="personal",
+        section="chat",
+        enum_values=CHAT_PROVIDER_IDS,
+    ),
     "chat_base_url": SettingSpec(
         name="chat_base_url", type="str", default="", scope="personal", section="chat"
     ),
@@ -143,6 +153,14 @@ SETTING_SPECS: dict[str, SettingSpec] = {
         max=128000,
     ),
     # --- Embedding provider (personal, admin-default fallback) ---
+    "embedding_provider": SettingSpec(
+        name="embedding_provider",
+        type="enum",
+        default="openai_compatible",
+        scope="personal",
+        section="embeddings",
+        enum_values=EMBEDDING_PROVIDER_IDS,
+    ),
     "embedding_base_url": SettingSpec(
         name="embedding_base_url",
         type="str",

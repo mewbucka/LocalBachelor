@@ -26,10 +26,12 @@ def test_registry_covers_expected_keys() -> None:
     expected = {
         "theme",
         "top_k",
+        "chat_provider",
         "chat_base_url",
         "chat_model_id",
         "chat_api_key",
         "prompt_context_budget",
+        "embedding_provider",
         "embedding_base_url",
         "embedding_model_id",
         "embedding_api_key",
@@ -49,6 +51,8 @@ def test_registry_defaults() -> None:
     assert SETTING_SPECS["top_k"].default == 5
     assert SETTING_SPECS["chunk_target_tokens"].default == 400
     assert SETTING_SPECS["chunk_overlap_tokens"].default == 60
+    assert SETTING_SPECS["chat_provider"].default == "openai_compatible"
+    assert SETTING_SPECS["embedding_provider"].default == "openai_compatible"
     assert SETTING_SPECS["chat_api_key"].default == ""
     assert SETTING_SPECS["search_provider"].default == "duckduckgo"
 

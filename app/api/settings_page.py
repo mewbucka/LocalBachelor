@@ -28,6 +28,7 @@ from app.core.settings_registry import (
 from app.db.session import get_db
 from app.i18n import request_locale, translate
 from app.models import User
+from app.providers.registry import get_provider_spec, serialize_provider_registry
 from app.repositories.projects import ProjectRepository
 from app.repositories.users import UserRepository
 
@@ -36,12 +37,8 @@ router = APIRouter(tags=["settings-page"])
 #: Sections that expose a Test Connection button (task 2.6).
 _TESTABLE_SECTIONS: frozenset[str] = frozenset({"chat", "embeddings", "search"})
 
-#: Sections with a single local-first adapter picker in MVP (post-MVP adds more).
-_STATIC_PROVIDER_PICKERS: dict[str, tuple[str, str]] = {
-    "chat": ("settings.chat_provider", "openai_compatible"),
-    "embeddings": ("settings.embedding_provider", "openai_compatible"),
-}
-
+#: Enum keys whose options map to ``settings.provider.<value>`` labels.
+_PROVIDER_ENUM_KEYS: frozenset[str] = frozenset({"chat_provider", "embedding_provider"})
 
 #: Model ID keys that support ``/models`` auto-discovery in the UI.
 _MODEL_DISCOVERY_KEYS: dict[str, str] = {
@@ -68,6 +65,18 @@ def _build_sections(
     scope: str,
 ) -> list[dict[str, object]]:
     """Group effective entries into editable page sections with localized labels."""
+    chat_provider_id = str(entries["chat_provider"]["value"] or "openai_compatible")
+    emb_provider_id = str(entries["embedding_provider"]["value"] or "openai_compatible")
+    chat_spec = get_provider_spec(chat_provider_id)
+    emb_spec = get_provider_spec(emb_provider_id)
+
+    dynamic_placeholders: dict[str, str] = {
+        "chat_base_url": chat_spec.default_base_url or "http://127.0.0.1:8080/v1",
+        "chat_model_id": chat_spec.chat_model_placeholder,
+        "embedding_base_url": emb_spec.default_base_url or "http://127.0.0.1:8081/v1",
+        "embedding_model_id": emb_spec.embedding_model_placeholder,
+    }
+
     sections: list[dict[str, object]] = []
     for section in SECTION_ORDER:
         rows: list[dict[str, object]] = []
@@ -91,13 +100,20 @@ def _build_sections(
                     else translate("settings.not_set", locale)
                 )
             else:
-                placeholder = ""
+                placeholder = dynamic_placeholders.get(key, "")
 
             options = (
                 [
                     {
                         "value": opt,
-                        "label": translate(f"settings.enum.{spec.name}.{opt}", locale),
+                        "label": translate(
+                            (
+                                f"settings.provider.{opt}"
+                                if spec.name in _PROVIDER_ENUM_KEYS
+                                else f"settings.enum.{spec.name}.{opt}"
+                            ),
+                            locale,
+                        ),
                     }
                     for opt in spec.enum_values
                 ]
@@ -143,18 +159,6 @@ def _build_sections(
                 }
             )
 
-        picker_info = _STATIC_PROVIDER_PICKERS.get(section)
-        provider_picker = (
-            {
-                "id": f"setting-{section}-provider",
-                "label": translate(picker_info[0], locale),
-                "value": picker_info[1],
-                "option_label": translate(f"settings.provider.{picker_info[1]}", locale),
-            }
-            if picker_info is not None
-            else None
-        )
-
         sections.append(
             {
                 "key": section,
@@ -162,7 +166,11 @@ def _build_sections(
                 "rows": rows,
                 "editable": section_editable,
                 "testable": section in _TESTABLE_SECTIONS,
-                "provider_picker": provider_picker,
+                "notice": (
+                    translate("settings.embeddings_reindex_warning", locale)
+                    if section == "embeddings"
+                    else None
+                ),
             }
         )
     return sections
@@ -185,6 +193,7 @@ def settings_page(
     locale = request_locale(request)
     entries = _effective_entries(user, db, _secrets(request), scope=effective_scope)
     sections = _build_sections(entries, locale, is_admin=is_admin, scope=effective_scope)
+    provider_registry = serialize_provider_registry(lambda key: translate(key, locale))
 
     templates: Jinja2Templates = request.app.state.templates
     return templates.TemplateResponse(
@@ -202,5 +211,6 @@ def settings_page(
             ),
             "clear_token": CLEAR_TOKEN,
             "masked_token": MASKED,
+            "provider_registry": provider_registry,
         },
     )

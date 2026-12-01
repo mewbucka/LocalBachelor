@@ -48,12 +48,18 @@ from app.core.settings_registry import (
 from app.db.session import get_db
 from app.i18n import request_locale, translate
 from app.models import User
-from app.providers.common import ConnectionStatus, normalize_base_url
+from app.providers.common import (
+    ConnectionStatus,
+    ModelCatalogProvider,
+    ModelListResult,
+    normalize_base_url,
+)
 from app.providers.factory import (
     build_chat_provider,
     build_embedding_provider,
     build_search_provider,
 )
+from app.providers.registry import serialize_provider_registry
 from app.repositories.settings import SecretState, SettingsRepository
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -67,6 +73,9 @@ _ERROR_KEYS: dict[str, str] = {
 
 #: Provider sections that expose a Test Connection probe (task 2.6).
 _TESTABLE_PROVIDERS: frozenset[str] = frozenset({"chat", "embeddings", "search"})
+
+#: Provider sections that expose a model catalog listing endpoint.
+_MODEL_LIST_PROVIDERS: frozenset[str] = frozenset({"chat", "embeddings"})
 
 #: URL setting keys automatically normalized (auto-prepending ``http://`` when schemeless).
 _URL_SETTING_KEYS: frozenset[str] = frozenset(
@@ -361,6 +370,18 @@ def update_settings(
     )
 
 
+@router.get("/providers")
+def get_provider_registry(
+    request: Request,
+    user: User | None = Depends(get_current_user),
+) -> dict[str, list[dict[str, object]]]:
+    """Return the centralized chat & embedding provider registry localized for the user."""
+    locale = request_locale(request)
+    if user is None:
+        raise HTTPException(401, detail=translate("auth.not_signed_in", locale))
+    return serialize_provider_registry(lambda key: translate(key, locale))
+
+
 @router.get("/defaults")
 def get_admin_defaults(
     request: Request,
@@ -484,3 +505,78 @@ async def test_provider_connection(
         status = await build_search_provider(config, transport=transport).test_connection()
 
     return _localize_test_status(kind, status, locale)
+
+
+@router.post("/models/{kind}")
+async def list_provider_models(
+    kind: str,
+    request: Request,
+    body: dict[str, object] | None = None,
+    db: Session = Depends(get_db),
+    user: User | None = Depends(get_current_user),
+) -> dict[str, object]:
+    """Fetch available models for ``chat`` or ``embeddings`` using current form values."""
+    locale = request_locale(request)
+    if user is None:
+        raise HTTPException(401, detail=translate("auth.not_signed_in", locale))
+    if kind not in _MODEL_LIST_PROVIDERS:
+        raise HTTPException(404, detail=translate("error.not_found", locale))
+
+    payload = dict(body) if body else {}
+    scope_raw = payload.pop("scope", "personal")
+    if scope_raw not in ("personal", "admin_default"):
+        raise HTTPException(422, detail=translate("settings.invalid_value", locale))
+    scope = str(scope_raw)
+    if scope == "admin_default" and user.role != "admin":
+        raise HTTPException(403, detail=translate("settings.forbidden", locale))
+
+    allowed_keys = set(keys_in_section(kind))
+    for key in payload:
+        if key not in allowed_keys:
+            raise HTTPException(422, detail=translate("settings.unknown_key", locale))
+
+    try:
+        validated = validate_payload(payload)
+    except SettingValidationError as exc:
+        raise HTTPException(422, detail=translate(_ERROR_KEYS[exc.code], locale)) from None
+
+    config = _resolve_provider_config(
+        kind,
+        validated,
+        user=user,
+        db=db,
+        box=_secrets(request),
+        scope=scope,
+    )
+    transport = _provider_transport(request)
+    provider: object = (
+        build_chat_provider(config, transport=transport)
+        if kind == "chat"
+        else build_embedding_provider(config, transport=transport)
+    )
+    provider_id = str(
+        config.get("chat_provider" if kind == "chat" else "embedding_provider")
+        or "openai_compatible"
+    )
+
+    if isinstance(provider, ModelCatalogProvider):
+        result = await provider.list_models()
+    else:
+        result = ModelListResult(ok=False, error="provider_error", detail="Listing unsupported")
+
+    if result.ok:
+        message = translate("settings.models_found", locale)
+    else:
+        error_key = _TEST_ERROR_KEYS.get(result.error or "", "settings.test.failed")
+        message = translate(error_key, locale)
+
+    return {
+        "ok": result.ok,
+        "kind": kind,
+        "provider": provider_id,
+        "models": [item.to_dict() for item in result.models],
+        "is_fallback": result.is_fallback,
+        "error": result.error,
+        "message": message,
+        "detail": result.detail,
+    }

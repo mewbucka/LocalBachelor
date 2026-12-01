@@ -3,11 +3,12 @@
 
   Grouped by section (Chat / Embeddings / Search / Ingestion / Interface),
   showing every registered key with its effective value, source badge (own /
-  admin-default / code-default), provider pickers, masked API keys (task 2.2
-  keep / clear / re-enter semantics), Save buttons, and live Test Connection
-  buttons calling each provider's test_connection(). All mutating requests send
-  X-CSRF-Token read from lb_csrf (window._csrfToken()); all visible text comes
-  from the i18n catalog (_() / window._()).
+  admin-default / code-default), multi-provider pickers, searchable model
+  picker dialog, masked API keys (task 2.2 keep / clear / re-enter semantics),
+  Save buttons, and live Test Connection buttons calling each provider's
+  test_connection(). All mutating requests send X-CSRF-Token read from lb_csrf
+  (window._csrfToken()); all visible text comes from the i18n catalog
+  (_() / window._()).
 -#}
 {% extends "base.html" %}
 
@@ -47,25 +48,10 @@
       <span class="lb-section-num" aria-hidden="true">{{ "%02d"|format(loop.index) }}</span>
       <h2>{{ section.title }}</h2>
     </div>
+    {% if section.notice %}
+    <p class="lb-settings-notice" role="note">{{ section.notice }}</p>
+    {% endif %}
     <form class="lb-settings-form" data-section-form="{{ section.key }}">
-      {% if section.provider_picker %}
-      <div class="lb-setting-row">
-        <div class="lb-setting-meta">
-          <label class="lb-setting-label" for="{{ section.provider_picker.id }}">
-            {{ section.provider_picker.label }}
-          </label>
-        </div>
-        <div class="lb-setting-control">
-          <select class="lb-setting-input" id="{{ section.provider_picker.id }}">
-            <option value="{{ section.provider_picker.value }}" selected>
-              {{ section.provider_picker.option_label }}
-            </option>
-          </select>
-        </div>
-        <div class="lb-setting-tail"></div>
-      </div>
-      {% endif %}
-
       {% for item in section.rows %}
       <div class="lb-setting-row" data-key="{{ item.key }}">
         <div class="lb-setting-meta">
@@ -120,6 +106,7 @@
                  type="{{ item.input_type }}"
                  {% if item.is_url %}inputmode="url"{% endif %}
                  {% if item.model_picker_kind %}list="datalist-{{ item.key }}"{% endif %}
+                 {% if item.placeholder %}placeholder="{{ item.placeholder }}"{% endif %}
                  value="{{ item.value }}"
                  data-setting-key="{{ item.key }}"
                  data-setting-type="str"
@@ -182,6 +169,47 @@
   {% endfor %}
 </div>
 
+<dialog class="lb-dialog lb-model-dialog" id="lb-model-picker" aria-labelledby="lb-model-picker-title">
+  <div class="lb-dialog-card lb-model-dialog-card">
+    <div class="lb-model-dialog-head">
+      <div class="lb-model-dialog-title-wrap">
+        <h3 class="lb-dialog-title" id="lb-model-picker-title">{{ _("settings.model_picker.title") }}</h3>
+        <span class="lb-setting-badge" id="lb-model-picker-provider" hidden></span>
+      </div>
+      <button type="button" class="lb-btn lb-btn-subtle lb-btn-compact" id="lb-model-picker-close"
+              aria-label="{{ _('settings.model_picker.close') }}">
+        {{ _("ui.close_symbol") }}
+      </button>
+    </div>
+
+    <div class="lb-model-toolbar">
+      <input type="search"
+             class="lb-setting-input lb-model-search"
+             id="lb-model-picker-search"
+             placeholder="{{ _('settings.model_picker.search_placeholder') }}"
+             autocomplete="off">
+      <button type="button"
+              class="lb-toggle-btn lb-model-free-toggle"
+              id="lb-model-picker-free"
+              aria-pressed="false"
+              hidden>
+        {{ _("settings.model_picker.free_only") }}
+      </button>
+      <span class="lb-model-count" id="lb-model-picker-count"></span>
+    </div>
+
+    <p class="lb-settings-notice" id="lb-model-picker-fallback" hidden>
+      {{ _("settings.model_picker.fallback_notice") }}
+    </p>
+
+    <div class="lb-model-list" id="lb-model-picker-list" role="listbox"></div>
+    <p class="lb-model-empty" id="lb-model-picker-empty" hidden>{{ _("settings.model_picker.empty") }}</p>
+    <p class="lb-model-hint">{{ _("settings.model_picker.manual_hint") }}</p>
+  </div>
+</dialog>
+
+<script type="application/json" id="provider-registry">{{ provider_registry|tojson }}</script>
+
 <script>
   (function () {
     var root = document.querySelector(".lb-settings");
@@ -189,6 +217,46 @@
     var scope = root.dataset.scope || "personal";
     var saveEndpoint = root.dataset.saveEndpoint || "/api/settings";
     var clearToken = root.dataset.clearToken || "__clear__";
+
+    var registryEl = document.getElementById("provider-registry");
+    var rawRegistry = { chat: [], embeddings: [] };
+    if (registryEl) {
+      try {
+        rawRegistry = JSON.parse(registryEl.textContent || "{}") || rawRegistry;
+      } catch (_err) {}
+    }
+
+    var providersByKind = { chat: {}, embeddings: {} };
+    ["chat", "embeddings"].forEach(function (kind) {
+      var list = Array.isArray(rawRegistry[kind]) ? rawRegistry[kind] : [];
+      list.forEach(function (spec) {
+        if (spec && spec.id) {
+          providersByKind[kind][spec.id] = spec;
+        }
+      });
+    });
+
+    var providerKeyByKind = {
+      chat: "chat_provider",
+      embeddings: "embedding_provider"
+    };
+    var modelKeyByKind = {
+      chat: "chat_model_id",
+      embeddings: "embedding_model_id"
+    };
+    var urlKeyByKind = {
+      chat: "chat_base_url",
+      embeddings: "embedding_base_url"
+    };
+    var localUrlPlaceholderByKind = {
+      chat: "http://127.0.0.1:8080/v1",
+      embeddings: "http://127.0.0.1:8081/v1"
+    };
+
+    function getProviderSpec(kind, providerId) {
+      var map = providersByKind[kind] || {};
+      return map[providerId] || map.openai_compatible || null;
+    }
 
     function collectSectionPayload(form) {
       var payload = {};
@@ -213,6 +281,47 @@
       statusEl.className = "lb-settings-status" + (state ? " lb-status-" + state : "");
     }
 
+    // -- Provider switching: auto-fill default base_url & update placeholders --
+    var customUrlMemory = { chat: "", embeddings: "" };
+    ["chat", "embeddings"].forEach(function (kind) {
+      var providerSelect = document.getElementById("setting-" + providerKeyByKind[kind]);
+      var urlInput = document.getElementById("setting-" + urlKeyByKind[kind]);
+      var modelInput = document.getElementById("setting-" + modelKeyByKind[kind]);
+      if (!providerSelect || !urlInput || !modelInput) return;
+
+      var prevProviderId = providerSelect.value || "openai_compatible";
+      if (prevProviderId === "openai_compatible" && urlInput.value.trim()) {
+        customUrlMemory[kind] = urlInput.value.trim();
+      }
+
+      providerSelect.addEventListener("change", function () {
+        var nextProviderId = providerSelect.value || "openai_compatible";
+        var prevSpec = getProviderSpec(kind, prevProviderId);
+        var nextSpec = getProviderSpec(kind, nextProviderId);
+        var currentUrl = urlInput.value.trim();
+
+        if (prevProviderId === "openai_compatible") {
+          customUrlMemory[kind] = currentUrl;
+        }
+
+        if (nextSpec) {
+          if (nextSpec.default_base_url) {
+            urlInput.value = nextSpec.default_base_url;
+          } else if (nextProviderId === "openai_compatible") {
+            if (customUrlMemory[kind]) {
+              urlInput.value = customUrlMemory[kind];
+            } else if (prevSpec && prevSpec.default_base_url && currentUrl === prevSpec.default_base_url) {
+              urlInput.value = "";
+            }
+          }
+          urlInput.placeholder = nextSpec.default_base_url || localUrlPlaceholderByKind[kind] || "";
+          modelInput.placeholder = nextSpec.model_placeholder || "";
+        }
+        prevProviderId = nextProviderId;
+      });
+    });
+
+    // -- Save / clear secret / reset default ----------------------------------
     root.querySelectorAll(".lb-settings-form").forEach(function (form) {
       form.addEventListener("submit", function (ev) {
         ev.preventDefault();
@@ -298,41 +407,289 @@
       });
     });
 
-    var modelKeyByKind = {
-      chat: "chat_model_id",
-      embeddings: "embedding_model_id"
+    // -- Model picker dialog with live search & metadata ----------------------
+    var pickerDialog = document.getElementById("lb-model-picker");
+    var pickerProviderEl = document.getElementById("lb-model-picker-provider");
+    var pickerCloseBtn = document.getElementById("lb-model-picker-close");
+    var pickerSearchEl = document.getElementById("lb-model-picker-search");
+    var pickerFreeBtn = document.getElementById("lb-model-picker-free");
+    var pickerCountEl = document.getElementById("lb-model-picker-count");
+    var pickerFallbackEl = document.getElementById("lb-model-picker-fallback");
+    var pickerListEl = document.getElementById("lb-model-picker-list");
+    var pickerEmptyEl = document.getElementById("lb-model-picker-empty");
+
+    var pickerState = {
+      kind: null,
+      models: [],
+      freeOnly: false
     };
 
-    var urlKeyByKind = {
-      chat: "chat_base_url",
-      embeddings: "embedding_base_url"
-    };
+    function formatContextLength(ctx) {
+      if (typeof ctx !== "number" || ctx <= 0) return "";
+      if (ctx >= 1000000) {
+        var m = ctx / 1000000;
+        return (Number.isInteger(m) ? m : m.toFixed(1).replace(/\.0$/, "")) + "M";
+      }
+      if (ctx >= 1000) {
+        return Math.round(ctx / 1000) + "K";
+      }
+      return String(ctx);
+    }
 
-    function populateModelOptions(kind, models, discoveredModelId) {
+    function formatUsd(val) {
+      if (typeof val !== "number" || !Number.isFinite(val)) return "";
+      if (val === 0) return "$0";
+      if (val < 0.01) return "$" + val.toFixed(4).replace(/0+$/, "").replace(/\.$/, "");
+      return "$" + val.toFixed(2).replace(/\.00$/, "");
+    }
+
+    function formatModelStats(item) {
+      var parts = [];
+      var ctxStr = formatContextLength(item.context_length);
+      if (ctxStr) parts.push(ctxStr);
+      if (!item.is_free) {
+        var hasPrompt = typeof item.prompt_price_per_m === "number";
+        var hasCompletion = typeof item.completion_price_per_m === "number";
+        if (hasPrompt && hasCompletion) {
+          parts.push(formatUsd(item.prompt_price_per_m) + " / " + formatUsd(item.completion_price_per_m));
+        } else if (hasPrompt) {
+          parts.push(formatUsd(item.prompt_price_per_m) + " / 1M");
+        }
+      }
+      return parts.join(" · ");
+    }
+
+    function selectModelFromPicker(modelId) {
+      var kind = pickerState.kind;
+      if (kind && modelKeyByKind[kind]) {
+        var input = document.getElementById("setting-" + modelKeyByKind[kind]);
+        if (input) {
+          input.value = modelId;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          if (pickerDialog && pickerDialog.open) {
+            pickerDialog.close();
+          }
+          input.focus();
+          return;
+        }
+      }
+      if (pickerDialog && pickerDialog.open) {
+        pickerDialog.close();
+      }
+    }
+
+    function renderPickerList() {
+      if (!pickerListEl) return;
+      var query = (pickerSearchEl ? pickerSearchEl.value : "").trim().toLowerCase();
+      var tokens = query ? query.split(/\s+/).filter(Boolean) : [];
+      var currentInput =
+        pickerState.kind && modelKeyByKind[pickerState.kind]
+          ? document.getElementById("setting-" + modelKeyByKind[pickerState.kind])
+          : null;
+      var currentVal = currentInput ? currentInput.value.trim() : "";
+
+      var filtered = pickerState.models.filter(function (item) {
+        if (pickerState.freeOnly && !item.is_free) return false;
+        if (tokens.length === 0) return true;
+        var haystack = ((item.id || "") + " " + (item.name || "")).toLowerCase();
+        return tokens.every(function (tok) {
+          return haystack.indexOf(tok) !== -1;
+        });
+      });
+
+      if (pickerCountEl) {
+        pickerCountEl.textContent = filtered.length + " / " + pickerState.models.length;
+      }
+
+      pickerListEl.textContent = "";
+      if (filtered.length === 0) {
+        if (pickerEmptyEl) pickerEmptyEl.hidden = false;
+        return;
+      }
+      if (pickerEmptyEl) pickerEmptyEl.hidden = true;
+
+      var frag = document.createDocumentFragment();
+      var renderLimit = 250;
+      var toRender = filtered.slice(0, renderLimit);
+      toRender.forEach(function (item) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "lb-model-item" + (item.id === currentVal ? " is-selected" : "");
+        btn.setAttribute("role", "option");
+        btn.setAttribute("aria-selected", item.id === currentVal ? "true" : "false");
+
+        var mainRow = document.createElement("div");
+        mainRow.className = "lb-model-item-main";
+
+        var idSpan = document.createElement("span");
+        idSpan.className = "lb-model-id";
+        idSpan.textContent = item.id;
+        mainRow.appendChild(idSpan);
+
+        if (item.is_free) {
+          var freeBadge = document.createElement("span");
+          freeBadge.className = "lb-model-free-badge";
+          freeBadge.textContent = window._("settings.model_picker.free_badge");
+          mainRow.appendChild(freeBadge);
+        }
+
+        btn.appendChild(mainRow);
+
+        var statsText = formatModelStats(item);
+        var hasName = item.name && item.name !== item.id;
+        if (hasName || statsText) {
+          var metaRow = document.createElement("div");
+          metaRow.className = "lb-model-item-meta";
+          if (hasName) {
+            var nameSpan = document.createElement("span");
+            nameSpan.className = "lb-model-name";
+            nameSpan.textContent = item.name;
+            metaRow.appendChild(nameSpan);
+          }
+          if (statsText) {
+            var statsSpan = document.createElement("span");
+            statsSpan.className = "lb-model-stats";
+            statsSpan.textContent = statsText;
+            metaRow.appendChild(statsSpan);
+          }
+          btn.appendChild(metaRow);
+        }
+
+        btn.addEventListener("click", function () {
+          selectModelFromPicker(item.id);
+        });
+        frag.appendChild(btn);
+      });
+      pickerListEl.appendChild(frag);
+    }
+
+    function openModelPicker(kind, providerId, models, isFallback) {
+      if (!pickerDialog) return;
+      var spec = getProviderSpec(kind, providerId);
+      pickerState.kind = kind;
+      pickerState.models = models;
+      pickerState.freeOnly = false;
+
+      if (pickerProviderEl) {
+        if (spec && spec.label) {
+          pickerProviderEl.textContent = spec.label;
+          pickerProviderEl.hidden = false;
+        } else {
+          pickerProviderEl.hidden = true;
+        }
+      }
+
+      var hasAnyFree = models.some(function (m) { return Boolean(m.is_free); });
+      var showFreeFilter = Boolean((spec && spec.supports_free_filter) || hasAnyFree);
+      if (pickerFreeBtn) {
+        pickerFreeBtn.hidden = !showFreeFilter;
+        pickerFreeBtn.setAttribute("aria-pressed", "false");
+      }
+
+      if (pickerFallbackEl) {
+        pickerFallbackEl.hidden = !isFallback;
+      }
+
+      if (pickerSearchEl) {
+        pickerSearchEl.value = "";
+      }
+
+      renderPickerList();
+      if (typeof pickerDialog.showModal === "function") {
+        if (!pickerDialog.open) pickerDialog.showModal();
+      } else {
+        pickerDialog.setAttribute("open", "");
+      }
+      if (pickerSearchEl) {
+        pickerSearchEl.focus();
+      }
+    }
+
+    if (pickerCloseBtn && pickerDialog) {
+      pickerCloseBtn.addEventListener("click", function () {
+        pickerDialog.close();
+      });
+    }
+    if (pickerDialog) {
+      pickerDialog.addEventListener("click", function (ev) {
+        if (ev.target === pickerDialog) {
+          pickerDialog.close();
+        }
+      });
+    }
+    if (pickerSearchEl) {
+      pickerSearchEl.addEventListener("input", renderPickerList);
+      pickerSearchEl.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          var firstBtn = pickerListEl ? pickerListEl.querySelector(".lb-model-item") : null;
+          if (firstBtn) firstBtn.click();
+        }
+      });
+    }
+    if (pickerFreeBtn) {
+      pickerFreeBtn.addEventListener("click", function () {
+        pickerState.freeOnly = !pickerState.freeOnly;
+        pickerFreeBtn.setAttribute("aria-pressed", pickerState.freeOnly ? "true" : "false");
+        renderPickerList();
+      });
+    }
+
+    function normalizeModelItems(models) {
+      if (!Array.isArray(models)) return [];
+      return models
+        .map(function (entry) {
+          if (typeof entry === "string" && entry.trim()) {
+            return { id: entry.trim() };
+          }
+          if (entry && typeof entry === "object" && typeof entry.id === "string" && entry.id.trim()) {
+            return entry;
+          }
+          return null;
+        })
+        .filter(Boolean);
+    }
+
+    function populateModelDatalist(kind, modelItems, autoFillFirst) {
       var modelKey = modelKeyByKind[kind];
       if (!modelKey) return;
       var input = document.getElementById("setting-" + modelKey);
       var datalist = document.getElementById("datalist-" + modelKey);
-      var list = Array.isArray(models) ? models.filter(Boolean) : [];
-      if (datalist && list.length > 0) {
+      if (datalist && modelItems.length > 0) {
         datalist.textContent = "";
-        list.forEach(function (id) {
+        modelItems.forEach(function (item) {
           var opt = document.createElement("option");
-          opt.value = id;
+          opt.value = item.id;
+          if (item.name && item.name !== item.id) {
+            opt.label = item.name;
+          }
           datalist.appendChild(opt);
         });
       }
-      var autoId = discoveredModelId || (list.length > 0 ? list[0] : "");
-      if (input && !input.value.trim() && autoId) {
-        input.value = autoId;
+      if (autoFillFirst && input && !input.value.trim() && modelItems.length > 0) {
+        input.value = modelItems[0].id;
       }
     }
 
-    function requestProviderTest(kind, form, opts) {
+    function requestProviderModels(kind, form) {
       var payload = form ? collectSectionPayload(form) : {};
-      if (opts && opts.discoverModels && modelKeyByKind[kind]) {
-        payload[modelKeyByKind[kind]] = "";
-      }
+      payload.scope = scope;
+      return fetch("/api/settings/models/" + encodeURIComponent(kind), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": window._csrfToken()
+        },
+        body: JSON.stringify(payload)
+      }).then(function (res) {
+        return res.json().catch(function () { return {}; }).then(function (data) {
+          return { httpOk: res.ok, data: data };
+        });
+      });
+    }
+
+    function requestProviderTest(kind, form) {
+      var payload = form ? collectSectionPayload(form) : {};
       payload.scope = scope;
       return fetch("/api/settings/test/" + encodeURIComponent(kind), {
         method: "POST",
@@ -341,12 +698,11 @@
           "X-CSRF-Token": window._csrfToken()
         },
         body: JSON.stringify(payload)
-      })
-        .then(function (res) {
-          return res.json().catch(function () { return {}; }).then(function (data) {
-            return { httpOk: res.ok, data: data };
-          });
+      }).then(function (res) {
+        return res.json().catch(function () { return {}; }).then(function (data) {
+          return { httpOk: res.ok, data: data };
         });
+      });
     }
 
     root.querySelectorAll(".lb-fetch-models-btn").forEach(function (btn) {
@@ -354,17 +710,15 @@
         var kind = btn.dataset.fetchKind;
         var form = btn.closest("form");
         setStatus(kind, window._("settings.fetching_models"), "");
-        requestProviderTest(kind, form, { discoverModels: true })
+        requestProviderModels(kind, form)
           .then(function (result) {
             var data = result.data || {};
-            var models = Array.isArray(data.models) ? data.models : [];
-            populateModelOptions(kind, models, data.model_id);
-            if (models.length > 0) {
+            var models = normalizeModelItems(data.models);
+            populateModelDatalist(kind, models, false);
+            if (result.httpOk && data.ok && models.length > 0) {
               var msg = window._("settings.models_found") + ": " + models.length;
-              if (data.dim) {
-                msg += " (dim=" + data.dim + ")";
-              }
               setStatus(kind, msg, "ok");
+              openModelPicker(kind, data.provider || "openai_compatible", models, Boolean(data.is_fallback));
             } else if (result.httpOk && data.ok) {
               setStatus(kind, window._("settings.no_models_found"), "");
             } else {
@@ -385,15 +739,18 @@
     Object.keys(urlKeyByKind).forEach(function (kind) {
       var urlInput = document.getElementById("setting-" + urlKeyByKind[kind]);
       var modelInput = document.getElementById("setting-" + modelKeyByKind[kind]);
+      var providerSelect = document.getElementById("setting-" + providerKeyByKind[kind]);
       if (!urlInput || !modelInput) return;
       urlInput.addEventListener("blur", function () {
+        var providerId = providerSelect ? providerSelect.value : "openai_compatible";
+        if (providerId !== "openai_compatible" && providerId !== "ollama") return;
         if (!urlInput.value.trim() || modelInput.value.trim()) return;
         var form = urlInput.closest("form");
-        requestProviderTest(kind, form, { discoverModels: true })
+        requestProviderModels(kind, form)
           .then(function (result) {
             var data = result.data || {};
-            var models = Array.isArray(data.models) ? data.models : [];
-            populateModelOptions(kind, models, data.model_id);
+            var models = normalizeModelItems(data.models);
+            populateModelDatalist(kind, models, true);
           })
           .catch(function () {});
       });
@@ -404,10 +761,10 @@
         var kind = btn.dataset.testKind;
         var form = btn.closest("form");
         setStatus(kind, window._("settings.testing"), "");
-        requestProviderTest(kind, form, { discoverModels: false })
+        requestProviderTest(kind, form)
           .then(function (result) {
-            if (result.data) {
-              populateModelOptions(kind, result.data.models, result.data.model_id);
+            if (result.data && Array.isArray(result.data.models) && result.data.models.length > 0) {
+              populateModelDatalist(kind, normalizeModelItems(result.data.models), true);
             }
             if (result.httpOk && result.data && result.data.ok) {
               var msg = result.data.message || window._("settings.test.ok");

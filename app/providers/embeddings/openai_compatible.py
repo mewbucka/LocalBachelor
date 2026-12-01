@@ -9,14 +9,17 @@ normalization on every returned vector.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 import httpx
 
 from app.providers.common import (
     ConnectionStatus,
+    ModelInfo,
+    ModelListResult,
     estimate_tokens_fallback,
     normalize_base_url,
+    parse_openai_model_items,
 )
 from app.providers.embeddings.base import (
     EmbeddingFingerprint,
@@ -65,6 +68,10 @@ class OpenAICompatibleEmbeddingProvider:
         dim: int = 0,
         prefix_query: str = "",
         prefix_passage: str = "",
+        extra_headers: Mapping[str, str] | None = None,
+        models_path: str = "/models",
+        fallback_models: Sequence[ModelInfo] = (),
+        filter_embedding_models: bool = False,
         batch_size: int = _DEFAULT_BATCH_SIZE,
         timeout: float = _DEFAULT_TIMEOUT,
         transport: httpx.AsyncBaseTransport | None = None,
@@ -79,6 +86,10 @@ class OpenAICompatibleEmbeddingProvider:
         self._dim = dim
         self._prefix_query = prefix_query
         self._prefix_passage = prefix_passage
+        self._extra_headers = dict(extra_headers) if extra_headers else {}
+        self._models_path = models_path if models_path.startswith("/") else f"/{models_path}"
+        self._fallback_models = tuple(fallback_models)
+        self._filter_embedding_models = filter_embedding_models
         self._batch_size = batch_size
         self._timeout = timeout
         self._transport = transport
@@ -113,11 +124,11 @@ class OpenAICompatibleEmbeddingProvider:
             prefix_passage=self._prefix_passage,
         )
 
-    def _headers(self) -> dict[str, str]:
-        headers = {
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        }
+    def _headers(self, *, include_content_type: bool = True) -> dict[str, str]:
+        headers = {"Accept": "application/json"}
+        if include_content_type:
+            headers["Content-Type"] = "application/json"
+        headers.update(self._extra_headers)
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
         return headers
@@ -158,10 +169,20 @@ class OpenAICompatibleEmbeddingProvider:
             raise EmbeddingProviderError(
                 "auth_error", msg, status_code=response.status_code
             )
+        if response.status_code == 429:
+            msg = _extract_error_message(response.content, "HTTP 429")
+            raise EmbeddingProviderError(
+                "rate_limited", msg, status_code=response.status_code
+            )
         if response.status_code >= 400:
             msg = _extract_error_message(response.content, f"HTTP {response.status_code}")
+            code = (
+                "model_not_found"
+                if response.status_code == 404 and "model" in msg.lower()
+                else "http_error"
+            )
             raise EmbeddingProviderError(
-                "http_error", msg, status_code=response.status_code
+                code, msg, status_code=response.status_code
             )
 
         try:
@@ -257,14 +278,70 @@ class OpenAICompatibleEmbeddingProvider:
         """Embed ``texts`` in batches with ``kind`` prefix and L2 normalization."""
         return await self._embed_with_timeout(texts, kind, timeout=self._timeout)
 
+    async def list_models(self) -> ModelListResult:
+        """Query ``GET {models_path}`` and return parsed model metadata without raising."""
+        if not self._base_url:
+            return ModelListResult(
+                ok=False, error="not_configured", detail="base_url is required"
+            )
+
+        probe_timeout = min(self._timeout, _TEST_TIMEOUT_CAP)
+        models_url = f"{self._base_url}{self._models_path}"
+        headers = self._headers(include_content_type=False)
+
+        try:
+            async with self._make_client(timeout=probe_timeout) as client:
+                response = await client.get(models_url, headers=headers)
+        except httpx.TimeoutException as exc:
+            return ModelListResult(ok=False, error="timeout", detail=str(exc))
+        except httpx.HTTPError as exc:
+            return ModelListResult(ok=False, error="connection_error", detail=str(exc))
+
+        if response.status_code in (401, 403):
+            msg = _extract_error_message(response.content, f"HTTP {response.status_code}")
+            return ModelListResult(ok=False, error="auth_error", detail=msg)
+
+        if response.status_code == 429:
+            msg = _extract_error_message(response.content, "HTTP 429")
+            return ModelListResult(ok=False, error="rate_limited", detail=msg)
+
+        if response.status_code in (404, 405):
+            if self._fallback_models:
+                return ModelListResult(ok=True, models=self._fallback_models, is_fallback=True)
+            msg = _extract_error_message(response.content, f"HTTP {response.status_code}")
+            return ModelListResult(ok=False, error="http_error", detail=msg)
+
+        if response.status_code >= 400:
+            msg = _extract_error_message(response.content, f"HTTP {response.status_code}")
+            return ModelListResult(ok=False, error="http_error", detail=msg)
+
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            return ModelListResult(
+                ok=False,
+                error="invalid_response",
+                detail=f"Invalid JSON from {self._models_path}: {exc}",
+            )
+
+        if not isinstance(payload, dict):
+            return ModelListResult(
+                ok=False,
+                error="invalid_response",
+                detail=f"Unexpected {self._models_path} payload",
+            )
+
+        items = parse_openai_model_items(
+            payload, filter_embeddings=self._filter_embedding_models
+        )
+        return ModelListResult(ok=True, models=items)
+
     async def _discover_models(
         self, *, timeout: float
     ) -> tuple[list[str], ConnectionStatus | None]:
-        """Query ``GET /models`` to discover served model IDs."""
-        models_url = f"{self._base_url}/models"
-        headers = {"Accept": "application/json"}
-        if self._api_key:
-            headers["Authorization"] = f"Bearer {self._api_key}"
+        """Query ``GET {models_path}`` to discover served model IDs."""
+        models_url = f"{self._base_url}{self._models_path}"
+        headers = self._headers(include_content_type=False)
 
         try:
             async with self._make_client(timeout=timeout) as client:
@@ -277,6 +354,10 @@ class OpenAICompatibleEmbeddingProvider:
         if response.status_code in (401, 403):
             msg = _extract_error_message(response.content, f"HTTP {response.status_code}")
             return [], ConnectionStatus(ok=False, error="auth_error", detail=msg)
+
+        if response.status_code == 429:
+            msg = _extract_error_message(response.content, "HTTP 429")
+            return [], ConnectionStatus(ok=False, error="rate_limited", detail=msg)
 
         if response.status_code in (404, 405):
             return [], None
@@ -297,17 +378,10 @@ class OpenAICompatibleEmbeddingProvider:
                 ok=False, error="invalid_response", detail="Unexpected /models payload"
             )
 
-        data = payload.get("data")
-        ids: list[str] = []
-        if isinstance(data, list):
-            ids = [
-                item["id"].strip()
-                for item in data
-                if isinstance(item, dict)
-                and isinstance(item.get("id"), str)
-                and item["id"].strip()
-            ]
-        return ids, None
+        items = parse_openai_model_items(
+            payload, filter_embeddings=self._filter_embedding_models
+        )
+        return [item.id for item in items], None
 
     async def test_connection(self) -> ConnectionStatus:
         """Probe ``POST /embeddings`` and verify the returned vector dimension.
