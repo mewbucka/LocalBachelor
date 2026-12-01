@@ -34,20 +34,22 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}{{ _("app.name") }}{% endblock %}</title>
-  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
-  <link rel="shortcut icon" href="/static/favicon.svg">
+  <link rel="icon" type="image/svg+xml" href="/static/favicon-light.svg" media="(prefers-color-scheme: light)" data-favicon-media="light">
+  <link rel="icon" type="image/svg+xml" href="/static/favicon-dark.svg" media="(prefers-color-scheme: dark)" data-favicon-media="dark">
+  <link rel="icon" id="lb-favicon" type="image/svg+xml" href="/static/favicon-{{ 'dark' if request.state.theme == 'dark' else 'light' }}.svg">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
   {% set locale = jinja_locale() %}
   <header class="lb-header">
     <a class="lb-name" href="/">
-      <img class="lb-brand-mark" src="/static/favicon.svg" alt="" width="28" height="28" aria-hidden="true">
+      <img class="lb-brand-mark" id="lb-brand-mark" src="/static/favicon-{{ 'dark' if request.state.theme == 'dark' else 'light' }}.svg" alt="" width="28" height="28" aria-hidden="true">
       <span class="lb-brand-text">{{ _("app.name") }}</span>
     </a>
     <div class="lb-header-actions">
-      {# theme toggle: signed in -> PUT /api/settings then reload;
-         anonymous -> form POST /theme (sets the lb_theme cookie) #}
+      {# theme toggle: client-side swap (never reloads or interrupts SSE streams);
+         signed in -> background PUT /api/settings;
+         anonymous -> progressive form POST /theme (sets the lb_theme cookie) #}
       {% if request.state.session_user_id %}
       <button type="button" class="lb-toggle-btn" id="lb-theme-toggle"
               data-target="{{ 'dark' if request.state.theme == 'light' else 'light' }}"
@@ -60,35 +62,70 @@
           var btn = document.getElementById("lb-theme-toggle");
           if (!btn) return;
           btn.addEventListener("click", function () {
+            var current = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+            var nextTheme = btn.dataset.target === "dark" || btn.dataset.target === "light"
+              ? btn.dataset.target
+              : (current === "dark" ? "light" : "dark");
+            if (typeof window.lbApplyTheme === "function") {
+              window.lbApplyTheme(nextTheme);
+            } else {
+              document.documentElement.dataset.theme = nextTheme;
+            }
             fetch("/api/settings", {
               method: "PUT",
               headers: { "Content-Type": "application/json", "X-CSRF-Token": window._csrfToken() },
-              body: JSON.stringify({ theme: btn.dataset.target })
-            }).then(function (res) {
-              if (res.ok) { window.location.reload(); }
-            });
+              body: JSON.stringify({ theme: nextTheme })
+            }).catch(function () {});
           });
         })();
       </script>
       {% else %}
-      <form class="lb-inline-form" method="post" action="/theme">
+      <form class="lb-inline-form" id="lb-theme-form" method="post" action="/theme">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <button type="submit" class="lb-toggle-btn"
+        <button type="submit" class="lb-toggle-btn" id="lb-theme-toggle"
                 name="theme" value="{{ 'dark' if request.state.theme == 'light' else 'light' }}"
+                data-target="{{ 'dark' if request.state.theme == 'light' else 'light' }}"
                 aria-label="{{ _('theme.toggle') }}"
                 aria-pressed="{{ 'true' if request.state.theme == 'dark' else 'false' }}">
           {{ _("theme." ~ ('dark' if request.state.theme == 'light' else 'light')) }}
         </button>
       </form>
+      <script>
+        (function () {
+          var form = document.getElementById("lb-theme-form");
+          var btn = document.getElementById("lb-theme-toggle");
+          if (!form || !btn) return;
+          form.addEventListener("submit", function (ev) {
+            ev.preventDefault();
+            var nextTheme = btn.value === "dark" ? "dark" : "light";
+            if (typeof window.lbApplyTheme === "function") {
+              window.lbApplyTheme(nextTheme);
+            } else {
+              document.documentElement.dataset.theme = nextTheme;
+            }
+            var body = new URLSearchParams();
+            body.set("theme", nextTheme);
+            body.set("csrf_token", window._csrfToken());
+            fetch("/theme", {
+              method: "POST",
+              headers: { "Content-Type": "application/x-www-form-urlencoded" },
+              body: body.toString()
+            }).catch(function () {});
+          });
+        })();
+      </script>
       {% endif %}
-      {# language switcher (task 1.3) #}
-      <nav class="lb-lang" aria-label="{{ _('setup.language') }}">
+      {# language switcher (task 1.3), guarded during active SSE streaming #}
+      <nav class="lb-lang" id="lb-lang-nav" aria-label="{{ _('setup.language') }}">
         {% if request.state.session_user_id %}
         <button type="button" class="lb-toggle-btn" data-lang="en" aria-pressed="{{ 'true' if locale == 'en' else 'false' }}">EN</button>
         <button type="button" class="lb-toggle-btn" data-lang="uk" aria-pressed="{{ 'true' if locale == 'uk' else 'false' }}">UK</button>
         <script>
           document.querySelectorAll(".lb-lang button").forEach(function (btn) {
             btn.addEventListener("click", function () {
+              if (window.__lbStreaming || btn.disabled || btn.getAttribute("aria-pressed") === "true") {
+                return;
+              }
               fetch("/api/users/lang", {
                 method: "PATCH",
                 headers: { "Content-Type": "application/json", "X-CSRF-Token": window._csrfToken() },
@@ -160,7 +197,7 @@
         <div class="lb-sidebar-top">
           {% if request.state.session_user_id %}
           <div class="lb-sidebar-section">
-            <form class="lb-project-create-form" id="lb-project-create-form" method="post" action="/api/projects">
+            <form class="lb-project-create-form" id="lb-project-create-form" method="post" action="/api/projects" novalidate>
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
               <input type="text"
                      class="lb-project-input"
@@ -169,7 +206,9 @@
                      maxlength="200"
                      placeholder="{{ _('projects.name_placeholder') }}"
                      aria-label="{{ _('projects.new') }}"
+                     aria-describedby="lb-project-create-error"
                      required>
+              <p class="lb-project-error lb-project-input-hint" id="lb-project-create-error" role="alert" hidden></p>
               <button type="submit" class="lb-btn lb-btn-primary lb-project-create-btn">
                 <svg aria-hidden="true" width="13" height="13" viewBox="0 0 14 14" fill="none">
                   <path d="M7 2.5v9M2.5 7h9" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
@@ -177,26 +216,60 @@
                 <span>{{ _('projects.new') }}</span>
               </button>
             </form>
-            <p class="lb-project-error" id="lb-project-create-error" role="alert" hidden></p>
             <span class="lb-sidebar-heading">{{ _('nav.label.projects') }}</span>
             {% set _projects = sidebar_projects|default([]) %}
             {% if _projects %}
             <ul class="lb-project-list" id="lb-project-list" data-active-project-id="{{ active_project_id|default('') }}">
               {% for proj in _projects %}
               <li class="lb-project-item{% if active_project_id|default(none) == proj.id %} is-active{% endif %}" data-project-id="{{ proj.id }}">
-                <a class="lb-nav-item lb-nav-link{% if active_project_id|default(none) == proj.id %} lb-nav-active{% endif %}"
-                   href="/projects/{{ proj.id }}"
-                   title="{{ proj.name }}"><span class="lb-nav-label-truncate">{{ proj.name }}</span></a>
-                <button type="button"
-                        class="lb-project-delete-icon"
-                        data-project-id="{{ proj.id }}"
-                        data-project-name="{{ proj.name }}"
-                        aria-label="{{ _('projects.delete_title') }}"
-                        title="{{ _('projects.delete_title') }}">
-                  <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none">
-                    <path d="M2.75 4.25h10.5M6 4.25V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.25m1.5 0-.55 8.1a1.5 1.5 0 0 1-1.5 1.4H6.55a1.5 1.5 0 0 1-1.5-1.4L4.5 4.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
-                  </svg>
-                </button>
+                <div class="lb-project-row">
+                  <a class="lb-nav-item lb-nav-link{% if active_project_id|default(none) == proj.id %} lb-nav-active{% endif %}"
+                     href="/projects/{{ proj.id }}"
+                     title="{{ proj.name }}"><span class="lb-nav-label-truncate">{{ proj.name }}</span></a>
+                  <button type="button"
+                          class="lb-project-delete-icon"
+                          data-project-id="{{ proj.id }}"
+                          data-project-name="{{ proj.name }}"
+                          aria-label="{{ _('projects.delete_title') }}"
+                          title="{{ _('projects.delete_title') }}">
+                    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none">
+                      <path d="M2.75 4.25h10.5M6 4.25V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.25m1.5 0-.55 8.1a1.5 1.5 0 0 1-1.5 1.4H6.55a1.5 1.5 0 0 1-1.5-1.4L4.5 4.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                  </button>
+                </div>
+                {% if active_project_id|default(none) == proj.id %}
+                <div class="lb-sidebar-chats" id="lb-sidebar-chats" data-project-id="{{ proj.id }}">
+                  <button type="button" class="lb-sidebar-new-chat" id="lb-sidebar-new-chat">
+                    <svg aria-hidden="true" width="12" height="12" viewBox="0 0 14 14" fill="none">
+                      <path d="M7 2.5v9M2.5 7h9" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
+                    </svg>
+                    <span>{{ _("chat.new_conversation") }}</span>
+                  </button>
+                  <ul class="lb-sidebar-chat-list" id="lb-sidebar-chat-list" aria-label="{{ _('chat.conversations') }}">
+                    {% for conv in conversations|default([]) %}
+                    <li class="lb-sidebar-chat-item{% if active_conversation_id|default(none) == conv.id %} is-active{% endif %}" data-conversation-id="{{ conv.id }}">
+                      <button type="button"
+                              class="lb-sidebar-chat-btn"
+                              data-conversation-id="{{ conv.id }}"
+                              aria-current="{{ 'true' if active_conversation_id|default(none) == conv.id else 'false' }}"
+                              title="{{ conv.title }}">
+                        <span class="lb-nav-label-truncate">{{ conv.title }}</span>
+                      </button>
+                      <button type="button"
+                              class="lb-sidebar-chat-delete"
+                              data-conversation-id="{{ conv.id }}"
+                              data-conversation-title="{{ conv.title }}"
+                              aria-label="{{ _('chat.delete_conversation') }}"
+                              title="{{ _('chat.delete_conversation') }}">
+                        <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none">
+                          <path d="M2.75 4.25h10.5M6 4.25V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.25m1.5 0-.55 8.1a1.5 1.5 0 0 1-1.5 1.4H6.55a1.5 1.5 0 0 1-1.5-1.4L4.5 4.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+                        </svg>
+                      </button>
+                    </li>
+                    {% endfor %}
+                  </ul>
+                </div>
+                {% endif %}
               </li>
               {% endfor %}
             </ul>
@@ -211,11 +284,36 @@
               var input = document.getElementById("lb-new-project-name");
               var errEl = document.getElementById("lb-project-create-error");
               if (!form || !input) return;
+
+              function clearInputError() {
+                input.classList.remove("is-invalid");
+                input.removeAttribute("aria-invalid");
+                if (errEl) {
+                  errEl.hidden = true;
+                  errEl.textContent = "";
+                }
+              }
+
+              function showInputError(message) {
+                input.classList.add("is-invalid");
+                input.setAttribute("aria-invalid", "true");
+                if (errEl) {
+                  errEl.textContent = message;
+                  errEl.hidden = false;
+                }
+              }
+
+              input.addEventListener("input", clearInputError);
+
               form.addEventListener("submit", function (ev) {
                 ev.preventDefault();
                 var name = input.value.trim();
-                if (!name) return;
-                if (errEl) { errEl.hidden = true; errEl.textContent = ""; }
+                if (!name) {
+                  showInputError(window._("projects.error.name_required"));
+                  input.focus();
+                  return;
+                }
+                clearInputError();
                 fetch("/api/projects", {
                   method: "POST",
                   headers: {
@@ -232,17 +330,15 @@
                   .then(function (result) {
                     if (result.ok && result.data && result.data.id) {
                       window.location.href = "/projects/" + encodeURIComponent(result.data.id);
-                    } else if (errEl) {
-                      errEl.textContent =
-                        (result.data && result.data.detail) || window._("projects.error.save");
-                      errEl.hidden = false;
+                    } else {
+                      showInputError(
+                        (result.data && result.data.detail) || window._("projects.error.save")
+                      );
+                      input.focus();
                     }
                   })
                   .catch(function () {
-                    if (errEl) {
-                      errEl.textContent = window._("projects.error.save");
-                      errEl.hidden = false;
-                    }
+                    showInputError(window._("projects.error.save"));
                   });
               });
             })();
@@ -326,6 +422,71 @@
       window._csrfToken = function () {
         var m = document.cookie.match(/(?:^|; )lb_csrf=([^;]+)/);
         return m ? m[1] : "";
+      };
+
+      // Live client-side theme switcher (never reloads; updates favicon & brand mark).
+      window.lbApplyTheme = function (theme) {
+        var resolved = theme === "dark" ? "dark" : "light";
+        var opposite = resolved === "dark" ? "light" : "dark";
+        document.documentElement.dataset.theme = resolved;
+
+        var toggleBtn = document.getElementById("lb-theme-toggle");
+        if (toggleBtn) {
+          toggleBtn.dataset.target = opposite;
+          toggleBtn.setAttribute("aria-pressed", resolved === "dark" ? "true" : "false");
+          if ("value" in toggleBtn && toggleBtn.name === "theme") {
+            toggleBtn.value = opposite;
+          }
+          toggleBtn.textContent = window._("theme." + opposite);
+        }
+
+        var iconHref = resolved === "dark"
+          ? "/static/favicon-dark.svg"
+          : "/static/favicon-light.svg";
+        var mainIcon = document.getElementById("lb-favicon");
+        if (mainIcon) {
+          mainIcon.setAttribute("href", iconHref);
+        }
+        document.querySelectorAll('link[rel="icon"][data-favicon-media]').forEach(function (lnk) {
+          lnk.setAttribute("href", iconHref);
+        });
+        var brandMark = document.getElementById("lb-brand-mark");
+        if (brandMark) {
+          brandMark.setAttribute("src", iconHref);
+        }
+
+        var themeSelect = document.getElementById("setting-theme");
+        if (themeSelect && themeSelect.value !== resolved) {
+          themeSelect.value = resolved;
+        }
+      };
+
+      // Streaming guard: disable language reload buttons while an SSE chat stream is active.
+      window.__lbStreaming = false;
+      window.lbSetStreaming = function (active) {
+        var isStreaming = Boolean(active);
+        window.__lbStreaming = isStreaming;
+        var tooltip = isStreaming ? window._("chat.wait_for_response") : "";
+        var langNav = document.getElementById("lb-lang-nav");
+        if (langNav) {
+          if (tooltip) {
+            langNav.setAttribute("title", tooltip);
+            langNav.classList.add("is-streaming-locked");
+          } else {
+            langNav.removeAttribute("title");
+            langNav.classList.remove("is-streaming-locked");
+          }
+          langNav.querySelectorAll("button").forEach(function (btn) {
+            btn.disabled = isStreaming;
+            if (isStreaming) {
+              btn.setAttribute("aria-disabled", "true");
+              btn.setAttribute("title", tooltip);
+            } else {
+              btn.removeAttribute("aria-disabled");
+              btn.removeAttribute("title");
+            }
+          });
+        }
       };
 
       // Reusable Ink-styled confirmation dialog (returns Promise<boolean>).

@@ -245,3 +245,35 @@ def test_post_theme_signed_in_syncs_settings_row(client, app):
         assert SettingsRepository(session, alice.id, actor=alice).get("theme") == "dark"
     finally:
         session.close()
+
+
+def test_theme_toggle_is_client_side_without_reload_and_swaps_favicon(client, app):
+    """Theme toggle updates data-theme & favicon client-side without reloading."""
+    import re
+
+    client.post("/api/auth/login", json={"username": "alice", "password": "alice-pass"})
+    html_light = client.get("/").text
+    assert 'data-theme="light"' in html_light
+    assert 'id="lb-favicon" type="image/svg+xml" href="/static/favicon-light.svg"' in html_light
+    assert 'id="lb-brand-mark" src="/static/favicon-light.svg"' in html_light
+    assert "window.lbApplyTheme" in html_light
+
+    # Extract the inline script right after #lb-theme-toggle and confirm it
+    # persists via PUT /api/settings WITHOUT calling window.location.reload().
+    match = re.search(
+        r'id="lb-theme-toggle"[\s\S]*?<script>([\s\S]*?)</script>',
+        html_light,
+    )
+    assert match is not None, "signed-in theme toggle script block not found"
+    toggle_script = match.group(1)
+    assert "/api/settings" in toggle_script
+    assert "X-CSRF-Token" in toggle_script
+    assert "lbApplyTheme" in toggle_script
+    assert "reload(" not in toggle_script
+
+    # After persisting dark theme, server renders dark favicon & brand mark directly.
+    _set_own_theme(app, "alice", "dark")
+    html_dark = client.get("/").text
+    assert 'data-theme="dark"' in html_dark
+    assert 'id="lb-favicon" type="image/svg+xml" href="/static/favicon-dark.svg"' in html_dark
+    assert 'id="lb-brand-mark" src="/static/favicon-dark.svg"' in html_dark

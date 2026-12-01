@@ -69,7 +69,7 @@ def test_project_chat_ui_renders_modes_conversations_and_static_js(config_file):
         session.close()
 
     with TestClient(app) as client:
-        # Static chat.js & favicon.svg are served (no Node build).
+        # Static chat.js & light/dark SVG favicons are served (no Node build).
         js_res = client.get("/static/chat.js")
         assert js_res.status_code == 200
         assert "lb-cite-valid" in js_res.text
@@ -77,20 +77,45 @@ def test_project_chat_ui_renders_modes_conversations_and_static_js(config_file):
         assert "lbOpenChunkViewer" in js_res.text
         assert "lb-reasoning-block" in js_res.text
         assert "lb-thinking-indicator" in js_res.text
+        assert "upsertSidebarConversation" in js_res.text
+        assert "lb-sidebar-chat-list" in js_res.text
+        assert "lbSetStreaming" in js_res.text
 
-        fav_res = client.get("/static/favicon.svg")
-        assert fav_res.status_code == 200
-        assert "svg" in fav_res.headers["content-type"]
-        assert "<svg" in fav_res.text
+        for fav_path, expected_color in (
+            ("/static/favicon-light.svg", "#fbfaf5"),
+            ("/static/favicon-dark.svg", "#282722"),
+        ):
+            fav_res = client.get(fav_path)
+            assert fav_res.status_code == 200
+            assert "svg" in fav_res.headers["content-type"]
+            assert "<svg" in fav_res.text
+            assert expected_color in fav_res.text
 
         # English workspace view.
         client.post("/api/auth/login", json={"username": "alice", "password": "alice-pass-1"})
         html_en = client.get(f"/projects/{alice_pid}").text
-        assert 'href="/static/favicon.svg"' in html_en
-        assert 'src="/static/favicon.svg"' in html_en
+        assert 'href="/static/favicon-light.svg"' in html_en
+        assert 'href="/static/favicon-dark.svg"' in html_en
+        assert 'media="(prefers-color-scheme: light)"' in html_en
+        assert 'media="(prefers-color-scheme: dark)"' in html_en
+        assert 'id="lb-favicon"' in html_en
+        assert 'id="lb-brand-mark"' in html_en
+        assert 'src="/static/favicon-light.svg"' in html_en
         assert 'id="lb-chat-workspace"' in html_en
-        assert 'id="lb-tab-sources"' in html_en
-        assert 'id="lb-tab-viewer"' in html_en
+        # Sidebar project chat tree & new-project novalidate form.
+        assert 'id="lb-project-create-form"' in html_en
+        assert "novalidate" in html_en
+        assert 'id="lb-sidebar-chats"' in html_en
+        assert 'id="lb-sidebar-new-chat"' in html_en
+        assert 'id="lb-sidebar-chat-list"' in html_en
+        assert "lb-sidebar-chat-item is-active" in html_en
+        assert "lb-sidebar-chat-delete" in html_en
+        # Dedicated right-pane Sources + centered modal document viewer (no cramped Viewer tab).
+        assert 'id="lb-context-sources-shell"' in html_en
+        assert 'id="lb-tab-viewer"' not in html_en
+        assert '<dialog class="lb-dialog lb-viewer-dialog"' in html_en
+        assert 'id="lb-source-viewer"' in html_en
+        assert 'id="lb-viewer-close"' in html_en
         assert 'id="lb-confirm-dialog"' in html_en
         assert "lb-project-delete-icon" in html_en
         assert "Sources only" in html_en
@@ -98,6 +123,8 @@ def test_project_chat_ui_renders_modes_conversations_and_static_js(config_file):
         assert "Bear cameras" in html_en
         assert 'src="/static/chat.js"' in html_en
         assert "128 camera traps [S1] and [S9]." in html_en
+        assert "Wait for the response to finish" in html_en
+        assert "Enter a project name" in html_en
 
         # Ukrainian workspace view.
         client.cookies.clear()
@@ -106,6 +133,45 @@ def test_project_chat_ui_renders_modes_conversations_and_static_js(config_file):
         assert "Тільки джерела" in html_uk
         assert "Чат + джерела" in html_uk
         assert "Новий чат" in html_uk
-        assert "Перегляд" in html_uk
-        assert "← Джерела" in html_uk
+        assert "Перегляд документа" in html_uk
         assert "Роздуми" in html_uk
+        assert "Зачекайте завершення відповіді" in html_uk
+        assert "Введіть назву проєкту" in html_uk
+
+
+def test_sidebar_chat_tree_nests_only_under_active_project_and_respects_selection(config_file):
+    app = create_app(config_file)
+    Base.metadata.create_all(app.state.engine)
+    ensure_virtual_tables(app.state.engine)
+    stamp_alembic_head(app.state.engine)
+
+    session = app.state.session_factory()
+    try:
+        alice = UserRepository(session, None).create(
+            "alice", "alice-pass-1", role="user", lang="en"
+        )
+        p1 = ProjectRepository(session, alice.id).create("Alpha Project")
+        p2 = ProjectRepository(session, alice.id).create("Beta Project")
+        c1 = ConversationRepository(session, alice.id).create(p1.id, "First chat")
+        c2 = ConversationRepository(session, alice.id).create(p1.id, "Second chat")
+        ConversationRepository(session, alice.id).create(p2.id, "Other project chat")
+        session.commit()
+        p1_id, p2_id, c1_id, c2_id = p1.id, p2.id, c1.id, c2.id
+    finally:
+        session.close()
+
+    with TestClient(app) as client:
+        client.post("/api/auth/login", json={"username": "alice", "password": "alice-pass-1"})
+        html_p1 = client.get(f"/projects/{p1_id}?conversation={c1_id}").text
+        assert f'id="lb-sidebar-chats" data-project-id="{p1_id}"' in html_p1
+        assert "First chat" in html_p1
+        assert "Second chat" in html_p1
+        assert "Other project chat" not in html_p1
+        assert f'class="lb-sidebar-chat-item is-active" data-conversation-id="{c1_id}"' in html_p1
+        assert f'class="lb-sidebar-chat-item" data-conversation-id="{c2_id}"' in html_p1
+
+        # Switching to Beta Project nests Beta's chat tree instead.
+        html_p2 = client.get(f"/projects/{p2_id}").text
+        assert f'id="lb-sidebar-chats" data-project-id="{p2_id}"' in html_p2
+        assert "Other project chat" in html_p2
+        assert "First chat" not in html_p2

@@ -3,8 +3,9 @@
    SSE events (reasoning -> token -> citations -> done | error), supports both
    reasoning_content and <think>...</think> blocks inside a smooth collapsible
    accordion, re-renders provisional [S<n>]/[W<n>] markers into clickable
-   validated pills or flagged invalid badges, and links directly to the
-   right-pane document chunk viewer. */
+   validated pills or flagged invalid badges, syncs conversations in the left
+   sidebar project tree, guards language reload during streaming, and opens
+   the centered document chunk viewer modal. */
 
 (function () {
   "use strict";
@@ -250,6 +251,27 @@
     return svg;
   }
 
+  function createTrashSvg() {
+    var ns = "http://www.w3.org/2000/svg";
+    var svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("width", "13");
+    svg.setAttribute("height", "13");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("fill", "none");
+    var path = document.createElementNS(ns, "path");
+    path.setAttribute(
+      "d",
+      "M2.75 4.25h10.5M6 4.25V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.25m1.5 0-.55 8.1a1.5 1.5 0 0 1-1.5 1.4H6.55a1.5 1.5 0 0 1-1.5-1.4L4.5 4.25"
+    );
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "1.35");
+    path.setAttribute("stroke-linecap", "round");
+    path.setAttribute("stroke-linejoin", "round");
+    svg.appendChild(path);
+    return svg;
+  }
+
   function initChatWorkspace() {
     var root = document.getElementById("lb-chat-workspace");
     if (!root) return;
@@ -259,6 +281,7 @@
       ? Number(root.dataset.conversationId)
       : null;
     var activeMode = "sources_only";
+    var isStreaming = false;
 
     var scrollEl = document.getElementById("lb-chat-scroll") || document.getElementById("lb-chat-thread");
     var threadEl = document.getElementById("lb-chat-thread");
@@ -267,9 +290,8 @@
     var inputEl = document.getElementById("lb-chat-input");
     var sendBtn = document.getElementById("lb-chat-send");
     var statusEl = document.getElementById("lb-chat-status");
-    var convListEl = document.getElementById("lb-conv-list");
-    var newConvBtn = document.getElementById("lb-conv-new");
-    var deleteConvBtn = document.getElementById("lb-conv-delete");
+    var sidebarChatListEl = document.getElementById("lb-sidebar-chat-list");
+    var sidebarNewChatBtn = document.getElementById("lb-sidebar-new-chat");
     var notesToggleEl = document.getElementById("lb-chat-include-notes");
 
     var initialDataNode = document.getElementById("lb-chat-initial-messages");
@@ -309,9 +331,10 @@
       statusEl.className = "lb-settings-status" + (state ? " lb-status-" + state : "");
     }
 
-    function updateDeleteButtonVisibility() {
-      if (deleteConvBtn) {
-        deleteConvBtn.hidden = !activeConversationId;
+    function setStreamingState(active) {
+      isStreaming = Boolean(active);
+      if (typeof window.lbSetStreaming === "function") {
+        window.lbSetStreaming(isStreaming);
       }
     }
 
@@ -319,9 +342,9 @@
       container.querySelectorAll(".lb-cite-valid, .lb-source-chip").forEach(function (btn) {
         btn.addEventListener("click", function () {
           var sid = btn.dataset.sourceId;
-          var cid = btn.dataset.chunkId;
+          var cid = btn.dataset.chunkId || null;
           var title = btn.dataset.sourceTitle || "";
-          if (sid && cid && typeof window.lbOpenChunkViewer === "function") {
+          if (sid && typeof window.lbOpenChunkViewer === "function") {
             window.lbOpenChunkViewer(sid, cid, title);
           }
         });
@@ -617,16 +640,37 @@
       });
     });
 
+    function syncConversationUrl(convId) {
+      if (!window.history || typeof window.history.replaceState !== "function") return;
+      try {
+        var url = new URL(window.location.href);
+        if (convId) {
+          url.searchParams.set("conversation", String(convId));
+        } else {
+          url.searchParams.delete("conversation");
+        }
+        window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+      } catch (_e) {}
+    }
+
+    function setActiveSidebarConversation(convId) {
+      if (!sidebarChatListEl) return;
+      sidebarChatListEl.querySelectorAll(".lb-sidebar-chat-item").forEach(function (item) {
+        var isAct = convId !== null && Number(item.dataset.conversationId) === convId;
+        item.classList.toggle("is-active", isAct);
+        var btn = item.querySelector(".lb-sidebar-chat-btn");
+        if (btn) {
+          btn.setAttribute("aria-current", isAct ? "true" : "false");
+        }
+      });
+    }
+
     function selectConversation(convId) {
+      if (isStreaming) return;
       activeConversationId = convId;
       root.dataset.conversationId = convId ? String(convId) : "";
-      updateDeleteButtonVisibility();
-      if (convListEl) {
-        convListEl.querySelectorAll(".lb-conv-pill").forEach(function (btn) {
-          var isAct = Number(btn.dataset.conversationId) === convId;
-          btn.setAttribute("aria-pressed", isAct ? "true" : "false");
-        });
-      }
+      setActiveSidebarConversation(convId);
+      syncConversationUrl(convId);
       if (!convId) {
         renderThread([]);
         return;
@@ -640,90 +684,128 @@
         });
     }
 
-    function appendConversationPill(convId, title) {
-      if (!convListEl) return;
-      var existing = convListEl.querySelector(
-        '.lb-conv-pill[data-conversation-id="' + convId + '"]'
-      );
-      if (existing) {
-        existing.textContent = title;
-        existing.title = title;
-        existing.setAttribute("aria-pressed", "true");
-        return;
-      }
-      convListEl.querySelectorAll(".lb-conv-pill").forEach(function (b) {
-        b.setAttribute("aria-pressed", "false");
-      });
-      var btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "lb-conv-pill";
-      btn.dataset.conversationId = String(convId);
-      btn.setAttribute("aria-pressed", "true");
-      btn.textContent = title;
-      btn.title = title;
-      btn.addEventListener("click", function () {
-        selectConversation(convId);
-      });
-      convListEl.insertBefore(btn, convListEl.firstChild);
-    }
-
-    if (convListEl) {
-      convListEl.querySelectorAll(".lb-conv-pill").forEach(function (btn) {
-        btn.addEventListener("click", function () {
-          selectConversation(Number(btn.dataset.conversationId));
+    function deleteConversation(convId, title) {
+      if (isStreaming || !convId) return;
+      var deletingId = Number(convId);
+      var confirmPromise =
+        typeof window.lbConfirm === "function"
+          ? window.lbConfirm({
+              title: window._("chat.delete_conversation"),
+              message: window._("chat.delete_confirm"),
+              targetName: title || "",
+              confirmLabel: window._("chat.delete_conversation")
+            })
+          : Promise.resolve(window.confirm(window._("chat.delete_confirm")));
+      confirmPromise.then(function (confirmed) {
+        if (!confirmed) return;
+        fetch("/api/conversations/" + encodeURIComponent(deletingId), {
+          method: "DELETE",
+          headers: { "X-CSRF-Token": window._csrfToken() }
+        }).then(function (res) {
+          if (!res.ok) return;
+          if (sidebarChatListEl) {
+            var item = sidebarChatListEl.querySelector(
+              '.lb-sidebar-chat-item[data-conversation-id="' + deletingId + '"]'
+            );
+            if (item) item.remove();
+            if (activeConversationId === deletingId) {
+              var nextItem = sidebarChatListEl.querySelector(".lb-sidebar-chat-item");
+              if (nextItem) {
+                selectConversation(Number(nextItem.dataset.conversationId));
+              } else {
+                selectConversation(null);
+              }
+            }
+          } else if (activeConversationId === deletingId) {
+            selectConversation(null);
+          }
         });
       });
     }
 
-    if (newConvBtn) {
-      newConvBtn.addEventListener("click", function () {
+    function bindSidebarChatItem(item) {
+      var cid = Number(item.dataset.conversationId);
+      var chatBtn = item.querySelector(".lb-sidebar-chat-btn");
+      var delBtn = item.querySelector(".lb-sidebar-chat-delete");
+      if (chatBtn) {
+        chatBtn.addEventListener("click", function () {
+          selectConversation(cid);
+        });
+      }
+      if (delBtn) {
+        delBtn.addEventListener("click", function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          deleteConversation(cid, delBtn.dataset.conversationTitle || (chatBtn ? chatBtn.title : ""));
+        });
+      }
+    }
+
+    function upsertSidebarConversation(convId, title) {
+      if (!sidebarChatListEl) return;
+      var cid = Number(convId);
+      var existing = sidebarChatListEl.querySelector(
+        '.lb-sidebar-chat-item[data-conversation-id="' + cid + '"]'
+      );
+      if (existing) {
+        var existingBtn = existing.querySelector(".lb-sidebar-chat-btn");
+        var existingLabel = existing.querySelector(".lb-nav-label-truncate");
+        var existingDel = existing.querySelector(".lb-sidebar-chat-delete");
+        if (existingLabel) existingLabel.textContent = title;
+        if (existingBtn) existingBtn.title = title;
+        if (existingDel) existingDel.dataset.conversationTitle = title;
+        setActiveSidebarConversation(cid);
+        return;
+      }
+
+      var li = document.createElement("li");
+      li.className = "lb-sidebar-chat-item is-active";
+      li.dataset.conversationId = String(cid);
+
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "lb-sidebar-chat-btn";
+      btn.dataset.conversationId = String(cid);
+      btn.setAttribute("aria-current", "true");
+      btn.title = title;
+
+      var span = document.createElement("span");
+      span.className = "lb-nav-label-truncate";
+      span.textContent = title;
+      btn.appendChild(span);
+
+      var delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "lb-sidebar-chat-delete";
+      delBtn.dataset.conversationId = String(cid);
+      delBtn.dataset.conversationTitle = title;
+      delBtn.setAttribute("aria-label", window._("chat.delete_conversation"));
+      delBtn.title = window._("chat.delete_conversation");
+      delBtn.appendChild(createTrashSvg());
+
+      li.appendChild(btn);
+      li.appendChild(delBtn);
+      bindSidebarChatItem(li);
+
+      sidebarChatListEl.insertBefore(li, sidebarChatListEl.firstChild);
+      setActiveSidebarConversation(cid);
+    }
+
+    if (sidebarChatListEl) {
+      sidebarChatListEl.querySelectorAll(".lb-sidebar-chat-item").forEach(bindSidebarChatItem);
+    }
+
+    if (sidebarNewChatBtn) {
+      sidebarNewChatBtn.addEventListener("click", function () {
+        if (isStreaming) return;
         selectConversation(null);
         if (inputEl) inputEl.focus();
       });
     }
 
-    if (deleteConvBtn) {
-      deleteConvBtn.addEventListener("click", function () {
-        if (!activeConversationId) return;
-        var deletingId = activeConversationId;
-        var activePill = convListEl
-          ? convListEl.querySelector('.lb-conv-pill[data-conversation-id="' + deletingId + '"]')
-          : null;
-        var confirmPromise =
-          typeof window.lbConfirm === "function"
-            ? window.lbConfirm({
-                title: window._("chat.delete_conversation"),
-                message: window._("chat.delete_confirm"),
-                targetName: activePill ? activePill.textContent : "",
-                confirmLabel: window._("chat.delete_conversation")
-              })
-            : Promise.resolve(window.confirm(window._("chat.delete_confirm")));
-        confirmPromise.then(function (confirmed) {
-          if (!confirmed) return;
-          fetch("/api/conversations/" + encodeURIComponent(deletingId), {
-            method: "DELETE",
-            headers: { "X-CSRF-Token": window._csrfToken() }
-          }).then(function (res) {
-            if (!res.ok) return;
-            if (convListEl) {
-              var pill = convListEl.querySelector(
-                '.lb-conv-pill[data-conversation-id="' + deletingId + '"]'
-              );
-              if (pill) pill.remove();
-              var nextPill = convListEl.querySelector(".lb-conv-pill");
-              if (nextPill) {
-                selectConversation(Number(nextPill.dataset.conversationId));
-              } else {
-                selectConversation(null);
-              }
-            }
-          });
-        });
-      });
-    }
-
     async function sendChatMessage(text) {
-      if (!text.trim()) return;
+      if (isStreaming || !text.trim()) return;
+      setStreamingState(true);
       if (sendBtn) sendBtn.disabled = true;
       if (inputEl) inputEl.disabled = true;
       setStatus("", "");
@@ -902,17 +984,19 @@
               if (evData.conversation_id) {
                 activeConversationId = Number(evData.conversation_id);
                 root.dataset.conversationId = String(activeConversationId);
-                updateDeleteButtonVisibility();
-                appendConversationPill(
+                upsertSidebarConversation(
                   activeConversationId,
                   evData.conversation_title || window._("chat.untitled")
                 );
+                syncConversationUrl(activeConversationId);
               }
               setStatus("", "");
+              setStreamingState(false);
             } else if (evName === "error") {
               stopThinkingPhase(true);
               assistantNodes.el.remove();
               setStatus(evData.detail || window._("chat.error.provider_failed"), "error");
+              setStreamingState(false);
             }
           }
         }
@@ -925,6 +1009,7 @@
           window.clearInterval(timerHandle);
           timerHandle = null;
         }
+        setStreamingState(false);
         if (sendBtn) sendBtn.disabled = false;
         if (inputEl) {
           inputEl.disabled = false;
@@ -936,6 +1021,7 @@
     if (formEl && inputEl) {
       formEl.addEventListener("submit", function (ev) {
         ev.preventDefault();
+        if (isStreaming) return;
         var val = inputEl.value;
         if (!val.trim()) return;
         inputEl.value = "";
@@ -944,6 +1030,7 @@
       inputEl.addEventListener("keydown", function (ev) {
         if (ev.key === "Enter" && !ev.shiftKey) {
           ev.preventDefault();
+          if (isStreaming) return;
           var val = inputEl.value;
           if (!val.trim()) return;
           inputEl.value = "";
@@ -952,7 +1039,6 @@
       });
     }
 
-    updateDeleteButtonVisibility();
     renderThread(initialMessages);
   }
 

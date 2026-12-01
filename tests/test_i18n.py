@@ -238,6 +238,9 @@ def test_authenticated_header_uses_lang_api(client):
     html = client.get("/_base_probe").text
     assert "/api/users/lang" in html
     assert 'action="/lang"' not in html
+    assert 'id="lb-lang-nav"' in html
+    assert "window.__lbStreaming" in html
+    assert "window.lbSetStreaming" in html
 
 
 def test_post_lang_sets_cookie_and_redirects_back(fresh_client):
