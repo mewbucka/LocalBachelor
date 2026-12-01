@@ -40,6 +40,15 @@ _TESTABLE_SECTIONS: frozenset[str] = frozenset({"chat", "embeddings", "search"})
 #: Enum keys whose options map to ``settings.provider.<value>`` labels.
 _PROVIDER_ENUM_KEYS: frozenset[str] = frozenset({"chat_provider", "embedding_provider"})
 
+#: Keys that render an inline helper hint under their label on ``/settings``.
+_SETTING_HINT_KEYS: dict[str, str] = {
+    "prompt_context_budget": "settings.prompt_context_budget_hint",
+    "auto_compact_threshold_pct": "settings.auto_compact_threshold_pct_hint",
+}
+
+#: Threshold above which ``prompt_context_budget`` triggers a high-context warning.
+HIGH_CONTEXT_WARNING_THRESHOLD = 262144
+
 #: Model ID keys that support ``/models`` auto-discovery in the UI.
 _MODEL_DISCOVERY_KEYS: dict[str, str] = {
     "chat_model_id": "chat",
@@ -136,10 +145,22 @@ def _build_sections(
                 and source == "own"
             )
 
+            hint_key = _SETTING_HINT_KEYS.get(key)
+            hint_text = translate(hint_key, locale) if hint_key else None
+            show_high_context_warning = (
+                key == "prompt_context_budget"
+                and isinstance(value, int)
+                and not isinstance(value, bool)
+                and value > HIGH_CONTEXT_WARNING_THRESHOLD
+            )
+
             rows.append(
                 {
                     "key": key,
                     "label": translate(f"settings.{key}", locale),
+                    "hint": hint_text,
+                    "high_context_warning": key == "prompt_context_budget",
+                    "high_context_warning_active": show_high_context_warning,
                     "input_type": _input_type(spec),
                     "value": raw_value,
                     "placeholder": placeholder,

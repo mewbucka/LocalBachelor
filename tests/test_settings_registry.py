@@ -31,6 +31,7 @@ def test_registry_covers_expected_keys() -> None:
         "chat_model_id",
         "chat_api_key",
         "prompt_context_budget",
+        "auto_compact_threshold_pct",
         "embedding_provider",
         "embedding_base_url",
         "embedding_model_id",

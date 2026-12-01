@@ -146,11 +146,20 @@ SETTING_SPECS: dict[str, SettingSpec] = {
     "prompt_context_budget": SettingSpec(
         name="prompt_context_budget",
         type="int",
-        default=6000,
+        default=65536,
         scope="personal",
         section="chat",
-        min=1000,
-        max=128000,
+        min=4096,
+        max=1048576,
+    ),
+    "auto_compact_threshold_pct": SettingSpec(
+        name="auto_compact_threshold_pct",
+        type="int",
+        default=80,
+        scope="personal",
+        section="chat",
+        min=0,
+        max=95,
     ),
     # --- Embedding provider (personal, admin-default fallback) ---
     "embedding_provider": SettingSpec(

@@ -16,11 +16,19 @@ from app.core.auth import get_current_user
 from app.db.session import get_db
 from app.i18n import request_locale, translate
 from app.models import Project, User
+from app.providers.common import detect_reasoning_support
 from app.repositories.conversations import ConversationRepository
 from app.repositories.messages import MessageRepository
 from app.repositories.projects import ProjectRepository
 from app.repositories.sources import SourceRepository
 from app.repositories.users import UserRepository
+from app.services.chat import (
+    compute_context_usage,
+    estimate_conversation_context_usage,
+    resolve_user_auto_compact_threshold,
+    resolve_user_chat_model_info,
+    resolve_user_context_budget,
+)
 
 router = APIRouter(tags=["projects"])
 
@@ -194,6 +202,25 @@ def project_page(
         else []
     )
 
+    _, chat_model_id = resolve_user_chat_model_info(db, user.id)
+    chat_supports_reasoning = detect_reasoning_support(chat_model_id)
+    if active_conv is not None:
+        initial_context_usage = estimate_conversation_context_usage(
+            db,
+            owner_id=user.id,
+            conversation_id=active_conv.id,
+        )
+    else:
+        initial_context_usage = compute_context_usage(
+            budget=resolve_user_context_budget(db, user.id),
+            system_tokens=0,
+            sources_tokens=0,
+            notes_tokens=0,
+            messages_tokens=0,
+            auto_compact_threshold_pct=resolve_user_auto_compact_threshold(db, user.id),
+            can_compact=False,
+        )
+
     templates: Jinja2Templates = request.app.state.templates
     return templates.TemplateResponse(
         request=request,
@@ -203,7 +230,12 @@ def project_page(
             "sources": sources,
             "conversations": conversations,
             "active_conversation_id": active_conv.id if active_conv is not None else None,
+            "active_conversation_compacted_up_to": (
+                active_conv.compacted_up_to_message_id if active_conv is not None else None
+            ),
             "initial_messages": initial_messages,
+            "initial_context_usage": initial_context_usage,
+            "chat_supports_reasoning": chat_supports_reasoning,
             "sidebar_projects": repo.list(),
             "active_project_id": project.id,
             "is_admin": user.role == "admin",

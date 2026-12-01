@@ -75,12 +75,37 @@ def extract_google_error(status_code: int, body: bytes) -> tuple[str, str]:
     return "http_error", msg
 
 
+_GEMINI_25_THINKING_BUDGETS: dict[str, int] = {
+    "off": 0,
+    "low": 1024,
+    "medium": 8192,
+    "high": 24576,
+}
+
+_GEMINI_NEXT_THINKING_LEVELS: dict[str, str] = {
+    "off": "MINIMAL",
+    "low": "LOW",
+    "medium": "MEDIUM",
+    "high": "HIGH",
+}
+
+
 def _supports_include_thoughts(model_id: str) -> bool:
     """True for Gemini models known to support ``thinkingConfig.includeThoughts``."""
     lower = model_id.lower()
     if any(skip in lower for skip in ("image", "tts", "audio", "embedding", "aqa")):
         return False
-    return "2.5" in lower or "gemini-3" in lower or "thinking" in lower
+    return (
+        "2.5" in lower
+        or "gemini-3" in lower
+        or "gemini-4" in lower
+        or "deep-research" in lower
+        or "thinking" in lower
+    )
+
+
+def _is_legacy_gemini_25(model_id: str) -> bool:
+    return "2.5" in model_id.lower()
 
 
 def _prepare_google_payload(
@@ -111,6 +136,7 @@ def _prepare_google_payload(
         payload["systemInstruction"] = {"parts": [{"text": "\n\n".join(system_parts)}]}
 
     gen_config: dict[str, object] = {}
+    effort = params.reasoning_effort if params is not None else None
     if params is not None:
         if params.temperature is not None:
             gen_config["temperature"] = params.temperature
@@ -120,8 +146,23 @@ def _prepare_google_payload(
             gen_config["topP"] = params.top_p
         if params.stop:
             gen_config["stopSequences"] = list(params.stop)
-    if _supports_include_thoughts(model_id):
+
+    if effort and effort != "auto":
+        if _is_legacy_gemini_25(model_id):
+            budget = _GEMINI_25_THINKING_BUDGETS[effort]
+            tc: dict[str, object] = {"thinkingBudget": budget}
+            if effort != "off":
+                tc["includeThoughts"] = True
+            gen_config["thinkingConfig"] = tc
+        else:
+            level = _GEMINI_NEXT_THINKING_LEVELS[effort]
+            tc = {"thinkingLevel": level}
+            if effort != "off":
+                tc["includeThoughts"] = True
+            gen_config["thinkingConfig"] = tc
+    elif _supports_include_thoughts(model_id):
         gen_config["thinkingConfig"] = {"includeThoughts": True}
+
     if gen_config:
         payload["generationConfig"] = gen_config
     return payload

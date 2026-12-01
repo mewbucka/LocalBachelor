@@ -74,7 +74,9 @@
   <section class="lb-chat-section"
            id="lb-chat-workspace"
            data-project-id="{{ project.id }}"
-           data-conversation-id="{{ active_conversation_id or '' }}">
+           data-conversation-id="{{ active_conversation_id or '' }}"
+           data-compacted-up-to="{{ active_conversation_compacted_up_to or '' }}"
+           data-supports-reasoning="{{ 'true' if chat_supports_reasoning else 'false' }}">
     <div class="lb-chat-scroll" id="lb-chat-scroll">
       <div class="lb-chat-scroll-inner">
         <div class="lb-chat-empty" id="lb-chat-empty"{% if initial_messages %} hidden{% endif %}>
@@ -102,7 +104,85 @@
             <input type="checkbox" id="lb-chat-include-notes">
             <span>{{ _("chat.include_notes") }}</span>
           </label>
+          <div class="lb-reasoning-control" id="lb-reasoning-control"{% if not chat_supports_reasoning %} hidden{% endif %}>
+            <label class="lb-reasoning-effort-label" for="lb-reasoning-effort">{{ _("chat.reasoning.effort_label") }}</label>
+            <select class="lb-reasoning-effort-select"
+                    id="lb-reasoning-effort"
+                    aria-label="{{ _('chat.reasoning.effort_label') }}">
+              <option value="auto" selected>{{ _("chat.reasoning.effort.auto") }}</option>
+              <option value="off">{{ _("chat.reasoning.effort.off") }}</option>
+              <option value="low">{{ _("chat.reasoning.effort.low") }}</option>
+              <option value="medium">{{ _("chat.reasoning.effort.medium") }}</option>
+              <option value="high">{{ _("chat.reasoning.effort.high") }}</option>
+            </select>
+          </div>
           <span class="lb-settings-status" id="lb-chat-status" role="status" aria-live="polite"></span>
+          <div class="lb-context-meter-wrap" id="lb-context-meter-wrap">
+            <button type="button"
+                    class="lb-context-pill"
+                    id="lb-context-pill"
+                    aria-expanded="false"
+                    aria-controls="lb-context-popover"
+                    aria-label="{{ _('chat.context.label') }}"
+                    title="{{ _('chat.context.label') }}">
+              <svg class="lb-context-ring" width="16" height="16" viewBox="0 0 20 20" aria-hidden="true">
+                <circle class="lb-context-ring-track" cx="10" cy="10" r="7.5" fill="none" stroke-width="2.4"/>
+                <circle class="lb-context-ring-fill" id="lb-context-ring-fill" cx="10" cy="10" r="7.5" fill="none" stroke-width="2.4" stroke-dasharray="47.12" stroke-dashoffset="47.12"/>
+              </svg>
+              <span class="lb-context-pct" id="lb-context-pct">0%</span>
+            </button>
+            <div class="lb-context-popover" id="lb-context-popover" role="dialog" aria-label="{{ _('chat.context.label') }}" hidden>
+              <div class="lb-context-pop-head">
+                <span class="lb-context-pop-tokens" id="lb-context-pop-tokens"></span>
+                <span class="lb-context-pop-pct" id="lb-context-pop-pct"></span>
+              </div>
+              <div class="lb-context-segbar" id="lb-context-segbar" aria-hidden="true">
+                <span class="lb-ctx-seg lb-ctx-seg-system" data-seg="system"></span>
+                <span class="lb-ctx-seg lb-ctx-seg-sources" data-seg="sources"></span>
+                <span class="lb-ctx-seg lb-ctx-seg-notes" data-seg="notes"></span>
+                <span class="lb-ctx-seg lb-ctx-seg-messages" data-seg="messages"></span>
+                <span class="lb-ctx-seg lb-ctx-seg-reserved" data-seg="reserved"></span>
+              </div>
+              <ul class="lb-context-breakdown" id="lb-context-breakdown">
+                <li class="lb-ctx-row" data-key="system">
+                  <span class="lb-ctx-dot lb-ctx-seg-system" aria-hidden="true"></span>
+                  <span class="lb-ctx-label">{{ _("chat.context.system") }}</span>
+                  <span class="lb-ctx-val" data-val="system">0</span>
+                </li>
+                <li class="lb-ctx-row" data-key="sources">
+                  <span class="lb-ctx-dot lb-ctx-seg-sources" aria-hidden="true"></span>
+                  <span class="lb-ctx-label">{{ _("chat.context.sources") }}</span>
+                  <span class="lb-ctx-val" data-val="sources">0</span>
+                </li>
+                <li class="lb-ctx-row" data-key="notes">
+                  <span class="lb-ctx-dot lb-ctx-seg-notes" aria-hidden="true"></span>
+                  <span class="lb-ctx-label">{{ _("chat.context.notes") }}</span>
+                  <span class="lb-ctx-val" data-val="notes">0</span>
+                </li>
+                <li class="lb-ctx-row" data-key="messages">
+                  <span class="lb-ctx-dot lb-ctx-seg-messages" aria-hidden="true"></span>
+                  <span class="lb-ctx-label">{{ _("chat.context.messages") }}</span>
+                  <span class="lb-ctx-val" data-val="messages">0</span>
+                </li>
+                <li class="lb-ctx-row" data-key="reserved">
+                  <span class="lb-ctx-dot lb-ctx-seg-reserved" aria-hidden="true"></span>
+                  <span class="lb-ctx-label">{{ _("chat.context.reserved") }}</span>
+                  <span class="lb-ctx-val" data-val="reserved">0</span>
+                </li>
+                <li class="lb-ctx-row" data-key="free">
+                  <span class="lb-ctx-dot lb-ctx-seg-free" aria-hidden="true"></span>
+                  <span class="lb-ctx-label">{{ _("chat.context.free") }}</span>
+                  <span class="lb-ctx-val" data-val="free">0</span>
+                </li>
+              </ul>
+              <div class="lb-context-pop-footer">
+                <button type="button"
+                        class="lb-btn lb-btn-compact lb-compact-btn"
+                        id="lb-context-compact-btn"
+                        disabled>{{ _("chat.context.compact_btn") }}</button>
+              </div>
+            </div>
+          </div>
         </div>
         <div class="lb-chat-input-row">
           <textarea class="lb-chat-textarea"
@@ -120,6 +200,7 @@
   </section>
 
   <script type="application/json" id="lb-chat-initial-messages">{{ initial_messages|tojson }}</script>
+  <script type="application/json" id="lb-chat-initial-context">{{ initial_context_usage|tojson }}</script>
   <script src="/static/chat.js" defer></script>
 </div>
 {% endblock %}

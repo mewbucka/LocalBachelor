@@ -10,6 +10,8 @@ from app.providers.common import ConnectionStatus
 
 ChatRole = Literal["system", "user", "assistant"]
 StreamEventType = Literal["token", "reasoning", "finish"]
+ReasoningEffort = Literal["auto", "off", "low", "medium", "high"]
+VALID_REASONING_EFFORTS: frozenset[str] = frozenset({"auto", "off", "low", "medium", "high"})
 
 
 @dataclass(frozen=True)
@@ -28,6 +30,7 @@ class ChatParams:
     max_tokens: int | None = None
     top_p: float | None = None
     stop: tuple[str, ...] | None = None
+    reasoning_effort: ReasoningEffort | None = None
 
 
 @dataclass(frozen=True)
@@ -36,7 +39,7 @@ class StreamEvent:
 
     - ``type == "token"``: ``delta`` carries the incremental assistant text.
     - ``type == "finish"``: signals stream completion with ``finish_reason``
-      and optional ``model_version`` / token usage counts when reported.
+      and optional ``model_version`` / token usage counts / timings when reported.
     """
 
     type: StreamEventType
@@ -45,6 +48,8 @@ class StreamEvent:
     model_version: str | None = None
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+    predicted_per_second: float | None = None
+    prompt_per_second: float | None = None
 
 
 class ChatProviderError(RuntimeError):

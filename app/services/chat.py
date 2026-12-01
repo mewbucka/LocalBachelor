@@ -22,8 +22,9 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import httpx
@@ -38,11 +39,18 @@ from app.core.settings_registry import (
     resolve_effective_value,
 )
 from app.models import Message, Source, User
-from app.providers.chat import ChatMessage, ChatParams, ChatProvider, ChatProviderError
+from app.providers.chat import (
+    ChatMessage,
+    ChatParams,
+    ChatProvider,
+    ChatProviderError,
+    ReasoningEffort,
+)
+from app.providers.common import estimate_tokens_fallback
 from app.providers.embeddings.base import EmbeddingProvider
 from app.providers.factory import build_chat_provider
 from app.repositories.conversations import ConversationRepository, auto_title_from_message
-from app.repositories.messages import MessageRepository
+from app.repositories.messages import MessageRepository, decode_json_field
 from app.repositories.notes import NoteRepository
 from app.repositories.projects import ProjectRepository
 from app.repositories.settings import SettingsRepository
@@ -53,6 +61,10 @@ from app.services.citations import (
     citation_summary,
     summarize_used_sources,
     validate_citations,
+)
+from app.services.compaction import (
+    can_compact_messages,
+    filter_uncompacted_messages,
 )
 from app.services.indexer import resolve_user_embedding_provider
 from app.services.prompts import (
@@ -67,7 +79,8 @@ from app.services.retrieval import RetrievedChunk, retrieve
 logger = logging.getLogger(__name__)
 
 PROVENANCE_SCHEMA_VERSION = 1
-DEFAULT_CONTEXT_BUDGET = 6000
+DEFAULT_CONTEXT_BUDGET = 65536
+DEFAULT_AUTO_COMPACT_THRESHOLD_PCT = 80
 DEFAULT_TEMPERATURE = 0.2
 
 
@@ -88,6 +101,10 @@ class PreparedChatTurn:
     marker_map: dict[str, MarkerTarget]
     retrieved_chunks: tuple[RetrievedChunk, ...]
     index_versions: dict[int, int]
+    context_usage: dict[str, Any] = field(default_factory=dict)
+    auto_compact_threshold_pct: int = DEFAULT_AUTO_COMPACT_THRESHOLD_PCT
+    compacted_up_to_message_id: int | None = None
+    has_compaction_summary: bool = False
 
 
 def resolve_user_chat_provider(
@@ -139,6 +156,162 @@ def resolve_user_context_budget(session: Session, owner_id: int) -> int:
         int(val)
         if isinstance(val, int) and not isinstance(val, bool)
         else DEFAULT_CONTEXT_BUDGET
+    )
+
+
+def resolve_user_auto_compact_threshold(session: Session, owner_id: int) -> int:
+    """Resolve effective ``auto_compact_threshold_pct`` (0..95) for ``owner_id``."""
+    user = session.get(User, owner_id)
+    own_repo = SettingsRepository(session, owner_id, actor=user)
+    admin_repo = SettingsRepository(session, None, actor=user)
+    spec = SETTING_SPECS["auto_compact_threshold_pct"]
+    val, _ = resolve_effective_value(
+        spec,
+        own_repo.get("auto_compact_threshold_pct"),
+        admin_repo.get("auto_compact_threshold_pct"),
+    )
+    return (
+        int(val)
+        if isinstance(val, int) and not isinstance(val, bool)
+        else DEFAULT_AUTO_COMPACT_THRESHOLD_PCT
+    )
+
+
+def resolve_user_chat_model_info(session: Session, owner_id: int) -> tuple[str, str]:
+    """Return effective ``(chat_provider_id, chat_model_id)`` for ``owner_id``."""
+    user = session.get(User, owner_id)
+    own_repo = SettingsRepository(session, owner_id, actor=user)
+    admin_repo = SettingsRepository(session, None, actor=user)
+    prov_spec = SETTING_SPECS["chat_provider"]
+    model_spec = SETTING_SPECS["chat_model_id"]
+    prov_val, _ = resolve_effective_value(
+        prov_spec, own_repo.get("chat_provider"), admin_repo.get("chat_provider")
+    )
+    model_val, _ = resolve_effective_value(
+        model_spec, own_repo.get("chat_model_id"), admin_repo.get("chat_model_id")
+    )
+    return (
+        prov_val if isinstance(prov_val, str) else "openai_compatible",
+        model_val if isinstance(model_val, str) else "",
+    )
+
+
+def compute_context_usage(
+    *,
+    budget: int,
+    system_tokens: int,
+    sources_tokens: int,
+    notes_tokens: int,
+    messages_tokens: int,
+    max_tokens: int | None = None,
+    auto_compact_threshold_pct: int = DEFAULT_AUTO_COMPACT_THRESHOLD_PCT,
+    can_compact: bool = False,
+    compacted_up_to_message_id: int | None = None,
+    has_compaction_summary: bool = False,
+) -> dict[str, Any]:
+    """Build a consistent context-usage breakdown payload for SSE ``done`` and ``GET /context``."""
+    safe_budget = max(1, int(budget))
+    sys_t = max(0, int(system_tokens))
+    src_t = max(0, int(sources_tokens))
+    notes_t = max(0, int(notes_tokens))
+    msg_t = max(0, int(messages_tokens))
+    reserved = (
+        min(int(max_tokens), safe_budget // 2)
+        if max_tokens is not None and max_tokens > 0
+        else min(4096, safe_budget // 4)
+    )
+    used = sys_t + src_t + notes_t + msg_t
+    free = max(0, safe_budget - used - reserved)
+    percent = min(100.0, round((used / safe_budget) * 100.0, 1))
+    return {
+        "budget": safe_budget,
+        "used": used,
+        "free": free,
+        "reserved": reserved,
+        "percent": percent,
+        "auto_compact_threshold_pct": auto_compact_threshold_pct,
+        "can_compact": can_compact,
+        "compacted_up_to_message_id": compacted_up_to_message_id,
+        "has_compaction_summary": has_compaction_summary,
+        "breakdown": {
+            "system": sys_t,
+            "sources": src_t,
+            "notes": notes_t,
+            "messages": msg_t,
+            "reserved": reserved,
+            "free": free,
+        },
+    }
+
+
+def estimate_conversation_context_usage(
+    session: Session,
+    *,
+    owner_id: int,
+    conversation_id: int,
+    mode: str | None = None,
+    include_notes: bool = False,
+    extra_user_message: str = "",
+) -> dict[str, Any]:
+    """Estimate current context window usage for an owner-scoped conversation."""
+    conv = ConversationRepository(session, owner_id).get(conversation_id)
+    if conv is None:
+        raise LookupError(f"Conversation {conversation_id} not found")
+
+    all_messages = MessageRepository(session, owner_id).list_by_conversation(conv.id)
+    uncompacted = filter_uncompacted_messages(all_messages, conv.compacted_up_to_message_id)
+
+    effective_mode = mode if mode in VALID_CHAT_MODES else None
+    if effective_mode is None:
+        effective_mode = all_messages[-1].mode if all_messages else "sources_only"
+        if effective_mode not in VALID_CHAT_MODES:
+            effective_mode = "sources_only"
+
+    budget = resolve_user_context_budget(session, owner_id)
+    threshold_pct = resolve_user_auto_compact_threshold(session, owner_id)
+    prompt_tpl = resolve_system_prompt(session, effective_mode)
+    token_counter = estimate_tokens_fallback
+
+    base_system = render_system_prompt(prompt_tpl.template, sources_block="", notes_block="")
+    system_tokens = token_counter(base_system)
+
+    # Estimate sources tokens from the most recent assistant turn's provenance if available.
+    sources_tokens = 0
+    for msg in reversed(all_messages):
+        if msg.role == "assistant" and msg.provenance:
+            prov = decode_json_field(msg.provenance)
+            if isinstance(prov, dict):
+                prev_ctx = prov.get("context_usage")
+                if isinstance(prev_ctx, dict):
+                    bd = prev_ctx.get("breakdown")
+                    if isinstance(bd, dict) and isinstance(bd.get("sources"), int):
+                        sources_tokens = max(0, bd["sources"])
+            break
+
+    notes_tokens = 0
+    if include_notes:
+        project_notes = NoteRepository(session, owner_id).list_by_project(conv.project_id)
+        if project_notes:
+            notes_block = format_notes_block([(n.title, n.content) for n in project_notes])
+            notes_tokens = token_counter(notes_block)
+
+    summary_text = (conv.compaction_summary or "").strip()
+    summary_tokens = token_counter(summary_text) + 12 if summary_text else 0
+    history_tokens = sum(token_counter(m.content) + 8 for m in uncompacted)
+    extra_cleaned = extra_user_message.strip()
+    extra_tokens = token_counter(extra_cleaned) + 8 if extra_cleaned else 0
+    messages_tokens = summary_tokens + history_tokens + extra_tokens
+
+    return compute_context_usage(
+        budget=budget,
+        system_tokens=system_tokens,
+        sources_tokens=sources_tokens,
+        notes_tokens=notes_tokens,
+        messages_tokens=messages_tokens,
+        auto_compact_threshold_pct=threshold_pct,
+        can_compact=can_compact_messages(all_messages, conv.compacted_up_to_message_id),
+        compacted_up_to_message_id=conv.compacted_up_to_message_id,
+        has_compaction_summary=bool(summary_text),
     )
 
 
@@ -247,16 +420,20 @@ def build_provenance_v1(
         }
         for marker, target in marker_map.items()
     ]
+    gen_params: dict[str, Any] = {
+        "temperature": params.temperature,
+        "max_tokens": params.max_tokens,
+    }
+    if params.reasoning_effort and params.reasoning_effort != "auto":
+        gen_params["reasoning_effort"] = params.reasoning_effort
+
     return {
         "provenance_schema_version": PROVENANCE_SCHEMA_VERSION,
         "chat_model": {
             "id": chat_model_id,
             "version": chat_model_version,
         },
-        "generation_params": {
-            "temperature": params.temperature,
-            "max_tokens": params.max_tokens,
-        },
+        "generation_params": gen_params,
         "prompt_template_version": prompt_template_version,
         "mode": mode,
         "retrieved": retrieved_entries,
@@ -291,6 +468,7 @@ async def prepare_chat_turn(
     include_notes: bool = False,
     temperature: float | None = DEFAULT_TEMPERATURE,
     max_tokens: int | None = None,
+    reasoning_effort: ReasoningEffort = "auto",
     chat_provider: ChatProvider | None = None,
     embedding_provider: EmbeddingProvider | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
@@ -313,10 +491,14 @@ async def prepare_chat_turn(
         conv = conv_repo.get(conversation_id)
         if conv is None or conv.project_id != project_id:
             raise LookupError(f"Conversation {conversation_id} not found")
-        prior_messages = msg_repo.list_by_conversation(conv.id)
+        all_prior_messages = msg_repo.list_by_conversation(conv.id)
     else:
         conv = conv_repo.create(project_id, auto_title_from_message(cleaned_message))
-        prior_messages = []
+        all_prior_messages = []
+
+    compaction_summary = (conv.compaction_summary or "").strip()
+    compacted_up_to_id = conv.compacted_up_to_message_id
+    prior_messages = filter_uncompacted_messages(all_prior_messages, compacted_up_to_id)
 
     resolved_chat = chat_provider or resolve_user_chat_provider(
         session, owner_id, secrets, transport=transport
@@ -325,6 +507,7 @@ async def prepare_chat_turn(
         session, owner_id, secrets, transport=transport
     )
     budget = resolve_user_context_budget(session, owner_id)
+    threshold_pct = resolve_user_auto_compact_threshold(session, owner_id)
     prompt_tpl = resolve_system_prompt(session, mode)
 
     # Persist the user message row now so conversation history is durable.
@@ -357,14 +540,23 @@ async def prepare_chat_turn(
     notes_block = format_notes_block(notes_pairs)
 
     token_counter = resolved_chat.estimate_tokens
-    template_overhead = token_counter(prompt_tpl.template)
+    base_system_prompt = render_system_prompt(
+        prompt_tpl.template, sources_block="", notes_block=""
+    )
+    system_tokens = token_counter(base_system_prompt)
+    summary_section = (
+        f"\n\n## Earlier Conversation Summary\n\n{compaction_summary}"
+        if compaction_summary
+        else ""
+    )
+    summary_tokens = token_counter(summary_section) if summary_section else 0
     notes_tokens = token_counter(notes_block) if notes_pairs else 0
 
     fitted_chunks, fitted_history = fit_chunks_and_history_to_budget(
         chunks=retrieved_chunks,
         history=prior_messages,
         user_message=cleaned_message,
-        template_overhead_tokens=template_overhead,
+        template_overhead_tokens=system_tokens + summary_tokens,
         notes_tokens=notes_tokens,
         budget_tokens=budget,
         token_counter=token_counter,
@@ -372,11 +564,14 @@ async def prepare_chat_turn(
 
     assigned_pairs, marker_map = build_marker_map(fitted_chunks, prefix="S")
     sources_block = format_sources_block(assigned_pairs)
+    sources_tokens = token_counter(sources_block) if fitted_chunks else 0
     system_prompt = render_system_prompt(
         prompt_tpl.template,
         sources_block=sources_block,
         notes_block=notes_block,
     )
+    if summary_section:
+        system_prompt = f"{system_prompt}{summary_section}"
 
     chat_messages = (
         ChatMessage(role="system", content=system_prompt),
@@ -384,7 +579,32 @@ async def prepare_chat_turn(
         ChatMessage(role="user", content=cleaned_message),
     )
     index_versions = {c.source_id: c.index_version for c in fitted_chunks}
-    params = ChatParams(temperature=temperature, max_tokens=max_tokens)
+    params = ChatParams(
+        temperature=temperature,
+        max_tokens=max_tokens,
+        reasoning_effort=reasoning_effort,
+    )
+
+    messages_tokens = (
+        summary_tokens
+        + sum(token_counter(m.content) + 8 for m in fitted_history)
+        + token_counter(cleaned_message)
+        + 8
+    )
+    context_usage = compute_context_usage(
+        budget=budget,
+        system_tokens=system_tokens,
+        sources_tokens=sources_tokens,
+        notes_tokens=notes_tokens,
+        messages_tokens=messages_tokens,
+        max_tokens=max_tokens,
+        auto_compact_threshold_pct=threshold_pct,
+        can_compact=can_compact_messages(
+            [*all_prior_messages, user_msg], compacted_up_to_id
+        ),
+        compacted_up_to_message_id=compacted_up_to_id,
+        has_compaction_summary=bool(compaction_summary),
+    )
 
     return PreparedChatTurn(
         owner_id=owner_id,
@@ -400,6 +620,10 @@ async def prepare_chat_turn(
         marker_map=marker_map,
         retrieved_chunks=tuple(fitted_chunks),
         index_versions=index_versions,
+        context_usage=context_usage,
+        auto_compact_threshold_pct=threshold_pct,
+        compacted_up_to_message_id=compacted_up_to_id,
+        has_compaction_summary=bool(compaction_summary),
     )
 
 
@@ -529,15 +753,26 @@ async def stream_chat_turn(
     reasoning_buffer: list[str] = []
     splitter = _ThinkStreamSplitter()
     model_version: str | None = turn.chat_provider.version
+    reported_prompt_tokens: int | None = None
+    reported_completion_tokens: int | None = None
+    llama_gen_tps: float | None = None
+    llama_prompt_tps: float | None = None
+
+    start_ts = time.perf_counter()
+    first_token_ts: float | None = None
 
     try:
         async for ev in turn.chat_provider.stream(turn.chat_messages, turn.chat_params):
             if ev.type == "reasoning":
                 if ev.delta:
+                    if first_token_ts is None:
+                        first_token_ts = time.perf_counter()
                     reasoning_buffer.append(ev.delta)
                     yield format_sse_event("reasoning", {"delta": ev.delta})
             elif ev.type == "token":
                 if ev.delta:
+                    if first_token_ts is None:
+                        first_token_ts = time.perf_counter()
                     for kind, piece in splitter.feed(ev.delta):
                         if not piece:
                             continue
@@ -550,6 +785,14 @@ async def stream_chat_turn(
             elif ev.type == "finish":
                 if ev.model_version:
                     model_version = ev.model_version
+                if ev.prompt_tokens is not None:
+                    reported_prompt_tokens = ev.prompt_tokens
+                if ev.completion_tokens is not None:
+                    reported_completion_tokens = ev.completion_tokens
+                if ev.predicted_per_second is not None:
+                    llama_gen_tps = ev.predicted_per_second
+                if ev.prompt_per_second is not None:
+                    llama_prompt_tps = ev.prompt_per_second
         for kind, piece in splitter.flush():
             if not piece:
                 continue
@@ -583,11 +826,66 @@ async def stream_chat_turn(
         )
         return
 
+    end_ts = time.perf_counter()
     full_text = "".join(buffer)
     full_reasoning = "".join(reasoning_buffer).strip()
+
+    # Speed telemetry: prefer exact llama-server timings; otherwise compute from wall clock.
+    ttft_s = (
+        round(max(0.0, (first_token_ts - start_ts)), 2)
+        if first_token_ts is not None
+        else None
+    )
+    gen_origin = first_token_ts if first_token_ts is not None else start_ts
+    gen_duration_s = max(end_ts - gen_origin, 1e-4)
+    est_prompt_tokens = sum(
+        turn.chat_provider.estimate_tokens(m.content) for m in turn.chat_messages
+    )
+    est_completion_tokens = turn.chat_provider.estimate_tokens(
+        f"{full_reasoning}\n{full_text}" if full_reasoning else full_text
+    )
+    final_prompt_tokens = (
+        reported_prompt_tokens if reported_prompt_tokens is not None else est_prompt_tokens
+    )
+    final_completion_tokens = (
+        reported_completion_tokens
+        if reported_completion_tokens is not None
+        else est_completion_tokens
+    )
+
+    gen_tps: float | None = None
+    if llama_gen_tps is not None and llama_gen_tps > 0:
+        gen_tps = round(llama_gen_tps, 1)
+    elif final_completion_tokens > 0:
+        gen_tps = round(final_completion_tokens / gen_duration_s, 1)
+
+    prompt_tps: float | None = None
+    if llama_prompt_tps is not None and llama_prompt_tps > 0:
+        prompt_tps = round(llama_prompt_tps, 1)
+    elif (
+        reported_prompt_tokens is not None
+        and reported_prompt_tokens > 0
+        and ttft_s
+        and ttft_s > 0
+    ):
+        prompt_tps = round(reported_prompt_tokens / ttft_s, 1)
+
+    telemetry: dict[str, Any] = {
+        "gen_tps": gen_tps,
+        "prompt_tps": prompt_tps,
+        "ttft_s": ttft_s,
+        "prompt_tokens": final_prompt_tokens,
+        "completion_tokens": final_completion_tokens,
+    }
+
     validated_citations = validate_citations(full_text, turn.marker_map, mode=turn.mode)
     citations_payload = [c.to_dict() for c in validated_citations]
     used_sources = summarize_used_sources(validated_citations)
+
+    # Update context usage snapshot to include the newly generated assistant reply.
+    base_bd = turn.context_usage.get("breakdown", {})
+    assistant_tokens = turn.chat_provider.estimate_tokens(full_text) + 8
+    updated_messages_tokens = int(base_bd.get("messages", 0)) + assistant_tokens
 
     provenance = build_provenance_v1(
         chat_model_id=turn.chat_provider.model_id,
@@ -601,11 +899,39 @@ async def stream_chat_turn(
     )
     if full_reasoning:
         provenance["reasoning"] = full_reasoning
+    provenance["telemetry"] = telemetry
 
     # Persist assistant message + validated citations + versioned provenance ONLY AFTER validation.
     session = session_factory()
     try:
-        assistant_msg = MessageRepository(session, turn.owner_id).create(
+        msg_repo = MessageRepository(session, turn.owner_id)
+        all_msgs_before = msg_repo.list_by_conversation(turn.conversation_id)
+        pending_assistant = Message(
+            id=10**12,
+            conversation_id=turn.conversation_id,
+            owner_id=turn.owner_id,
+            role="assistant",
+            content=full_text,
+            mode=turn.mode,
+        )
+        can_compact_after = can_compact_messages(
+            [*all_msgs_before, pending_assistant],
+            turn.compacted_up_to_message_id,
+        )
+        final_context_usage = compute_context_usage(
+            budget=int(turn.context_usage.get("budget", DEFAULT_CONTEXT_BUDGET)),
+            system_tokens=int(base_bd.get("system", 0)),
+            sources_tokens=int(base_bd.get("sources", 0)),
+            notes_tokens=int(base_bd.get("notes", 0)),
+            messages_tokens=updated_messages_tokens,
+            max_tokens=turn.chat_params.max_tokens,
+            auto_compact_threshold_pct=turn.auto_compact_threshold_pct,
+            can_compact=can_compact_after,
+            compacted_up_to_message_id=turn.compacted_up_to_message_id,
+            has_compaction_summary=turn.has_compaction_summary,
+        )
+        provenance["context_usage"] = final_context_usage
+        assistant_msg = msg_repo.create(
             conversation_id=turn.conversation_id,
             role="assistant",
             content=full_text,
@@ -642,5 +968,7 @@ async def stream_chat_turn(
             "created_at": assistant_created_at,
             "mode": turn.mode,
             "provenance": provenance,
+            "telemetry": telemetry,
+            "context_usage": final_context_usage,
         },
     )

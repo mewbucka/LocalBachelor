@@ -231,6 +231,7 @@ def test_get_settings_returns_every_registered_key(client):
         "chat_model_id",
         "chat_api_key",
         "prompt_context_budget",
+        "auto_compact_threshold_pct",
         "embedding_provider",
         "embedding_base_url",
         "embedding_model_id",

@@ -71,6 +71,7 @@ def build_chat_provider(
         base_url=base_url,
         model_id=model_id,
         api_key=api_key,
+        provider_id=spec.id,
         extra_headers=dict(spec.extra_headers) or None,
         models_path=spec.chat_models_path,
         fallback_models=spec.chat_fallback_models,

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
@@ -22,6 +22,56 @@ from typing import Protocol, runtime_checkable
 CHARS_PER_TOKEN_FALLBACK: float = 2.0
 
 _URL_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
+
+_REASONING_EXCLUDE_RE = re.compile(
+    r"(?:^|[/:\-_.\s])(?:o1-mini|image|tts|audio|embedding|aqa)(?:$|[/:\-_.\s])"
+)
+
+#: Late-2026 model-name patterns known to support configurable reasoning/thinking.
+_REASONING_MODEL_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # OpenAI: gpt-5, gpt-6, o1, o3, o4 (o1-mini excluded separately)
+    re.compile(r"(?:^|[/:\-_.\s])(?:gpt-5|gpt-6|o1|o3|o4)(?:$|[/:\-_.\s])"),
+    # Anthropic: Claude 3.7, 4, 5 families
+    re.compile(
+        r"(?:^|[/:\-_.\s])(?:claude-3-7|claude-3\.7|claude-4|claude-opus-4|"
+        r"claude-sonnet-4|claude-5|claude-sonnet-5|claude-opus-5)(?:$|[/:\-_.\s])"
+    ),
+    # Google Gemini: 3+, 4+, deep-research, plus legacy 2.5
+    re.compile(
+        r"(?:^|[/:\-_.\s])(?:gemini-3|gemini-4|deep-research|gemini-2\.5)(?:$|[/:\-_.\s])"
+    ),
+    # Open-weight & other APIs
+    re.compile(
+        r"(?:^|[/:\-_.\s])(?:qwen3|qwen4|qwq|deepseek-r1|deepseek-reasoner|"
+        r"deepseek-v4|deepseek-flash|kimi-k2|kimi-k3|glm-5|glm-z1|grok-4|"
+        r"grok-3-mini|minimax-m3|mimo-v2|step-5|hunyuan-hy4|magistral|"
+        r"thinking|reasoner|r1)(?:$|[/:\-_.\s])"
+    ),
+)
+
+
+def detect_reasoning_support(
+    model_id: str,
+    *,
+    supported_parameters: Sequence[str] | None = None,
+) -> bool:
+    """Detect whether a chat model supports configurable reasoning effort.
+
+    Priority 1: explicit provider metadata (e.g. OpenRouter ``supported_parameters``
+    containing ``"reasoning"`` or ``"include_reasoning"``).
+    Priority 2: late-2026 model family heuristics across OpenAI, Anthropic, Google,
+    and open-weight / hosted reasoning models.
+    """
+    if supported_parameters is not None:
+        normalized = {p.strip().lower() for p in supported_parameters if isinstance(p, str)}
+        return "reasoning" in normalized or "include_reasoning" in normalized
+
+    cleaned = model_id.strip().lower()
+    if not cleaned:
+        return False
+    if _REASONING_EXCLUDE_RE.search(cleaned):
+        return False
+    return any(pattern.search(cleaned) for pattern in _REASONING_MODEL_PATTERNS)
 
 
 def normalize_base_url(base_url: str) -> str:
@@ -58,6 +108,7 @@ class ModelInfo:
     prompt_price_per_m: float | None = None
     completion_price_per_m: float | None = None
     is_free: bool = False
+    supports_reasoning: bool | None = None
 
     def to_dict(self) -> dict[str, object]:
         out: dict[str, object] = {"id": self.id}
@@ -71,6 +122,8 @@ class ModelInfo:
             out["completion_price_per_m"] = self.completion_price_per_m
         if self.is_free:
             out["is_free"] = True
+        if self.supports_reasoning is not None:
+            out["supports_reasoning"] = self.supports_reasoning
         return out
 
 
@@ -180,6 +233,14 @@ def parse_openai_model_items(
             and (completion_price is None or completion_price == 0.0)
         )
 
+        raw_params = raw.get("supported_parameters")
+        supports_reasoning: bool | None = None
+        if isinstance(raw_params, list):
+            str_params = [p for p in raw_params if isinstance(p, str)]
+            supports_reasoning = detect_reasoning_support(
+                model_id, supported_parameters=str_params
+            )
+
         items.append(
             ModelInfo(
                 id=model_id,
@@ -188,6 +249,7 @@ def parse_openai_model_items(
                 prompt_price_per_m=prompt_price,
                 completion_price_per_m=completion_price,
                 is_free=is_free,
+                supports_reasoning=supports_reasoning,
             )
         )
 

@@ -35,6 +35,13 @@ _DEFAULT_TIMEOUT = 60.0
 _TEST_TIMEOUT_CAP = 15.0
 
 
+_ANTHROPIC_THINKING_BUDGETS: dict[str, int] = {
+    "low": 2048,
+    "medium": 8192,
+    "high": 24576,
+}
+
+
 def _extract_error(body: bytes, fallback: str) -> tuple[str | None, str]:
     """Return ``(error_type, message)`` from an Anthropic JSON error body."""
     if not body:
@@ -142,11 +149,15 @@ class AnthropicChatProvider:
             raise ChatProviderError("not_configured", "Chat provider model_id is required")
 
         system_text, conv_messages = _prepare_messages(messages)
+        effort = params.reasoning_effort if params is not None else None
+        thinking_budget = _ANTHROPIC_THINKING_BUDGETS.get(effort or "")
         max_tokens = (
             params.max_tokens
             if params is not None and params.max_tokens is not None
             else _DEFAULT_MAX_TOKENS
         )
+        if thinking_budget is not None and max_tokens <= thinking_budget:
+            max_tokens = thinking_budget + _DEFAULT_MAX_TOKENS
         payload: dict[str, object] = {
             "model": self._model_id,
             "max_tokens": max_tokens,
@@ -155,8 +166,10 @@ class AnthropicChatProvider:
         }
         if system_text:
             payload["system"] = system_text
+        if thinking_budget is not None:
+            payload["thinking"] = {"type": "enabled", "budget_tokens": thinking_budget}
         if params is not None:
-            if params.temperature is not None:
+            if params.temperature is not None and thinking_budget is None:
                 payload["temperature"] = params.temperature
             if params.top_p is not None:
                 payload["top_p"] = params.top_p

@@ -56,6 +56,9 @@
       <div class="lb-setting-row" data-key="{{ item.key }}">
         <div class="lb-setting-meta">
           <label class="lb-setting-label" for="setting-{{ item.key }}">{{ item.label }}</label>
+          {% if item.hint %}
+          <span class="lb-setting-subhint">{{ item.hint }}</span>
+          {% endif %}
           {% if item.secret and item.secret_stored and not item.re_enter %}
           <span class="lb-setting-subhint">{{ _("settings.key_stored_hint") }}</span>
           {% endif %}
@@ -142,6 +145,13 @@
           {% endif %}
         </div>
       </div>
+      {% if item.high_context_warning %}
+      <p class="lb-context-budget-warning"
+         id="lb-context-budget-warning"
+         role="alert"
+         data-threshold="262144"
+         {% if not item.high_context_warning_active %}hidden{% endif %}>{{ _("settings.prompt_context_budget_warning") }}</p>
+      {% endif %}
       {% endfor %}
 
       {% if not section.editable %}
@@ -279,6 +289,20 @@
       if (!statusEl) return;
       statusEl.textContent = text;
       statusEl.className = "lb-settings-status" + (state ? " lb-status-" + state : "");
+    }
+
+    // -- Live inline warning when prompt_context_budget > 262144 --------------
+    var budgetInput = document.getElementById("setting-prompt_context_budget");
+    var budgetWarningEl = document.getElementById("lb-context-budget-warning");
+    if (budgetInput && budgetWarningEl) {
+      var warnThreshold = parseInt(budgetWarningEl.dataset.threshold || "262144", 10);
+      function updateBudgetWarning() {
+        var val = parseInt(budgetInput.value, 10);
+        budgetWarningEl.hidden = Number.isNaN(val) || val <= warnThreshold;
+      }
+      budgetInput.addEventListener("input", updateBudgetWarning);
+      budgetInput.addEventListener("change", updateBudgetWarning);
+      updateBudgetWarning();
     }
 
     // -- Provider switching: auto-fill default base_url & update placeholders --

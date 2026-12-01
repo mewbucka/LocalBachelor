@@ -87,6 +87,22 @@ class ConversationRepository(TenantScopedRepository):
         self._session.flush()
         return conv
 
+    def set_compaction(
+        self,
+        conversation_id: int,
+        summary: str,
+        compacted_up_to_message_id: int,
+    ) -> Conversation | None:
+        """Persist non-destructive compaction summary and boundary for caller's conversation."""
+        self._require_bound()
+        conv = self.get(conversation_id)
+        if conv is None:
+            return None
+        conv.compaction_summary = summary.strip()
+        conv.compacted_up_to_message_id = compacted_up_to_message_id
+        self._session.flush()
+        return conv
+
     def delete(self, conversation_id: int) -> bool:
         """Delete a conversation owned by the bound tenant (cascades messages)."""
         self._require_bound()

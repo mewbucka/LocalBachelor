@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import ForeignKey, Index, Integer, String
+from sqlalchemy import ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, utc_now_iso
@@ -19,6 +19,17 @@ class Conversation(Base):
         ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
     )
     title: Mapped[str] = mapped_column(String(200), nullable=False)
+    compaction_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    compacted_up_to_message_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey(
+            "messages.id",
+            ondelete="SET NULL",
+            use_alter=True,
+            name="fk_conversations_compacted_up_to_message_id",
+        ),
+        nullable=True,
+    )
     created_at: Mapped[str] = mapped_column(String(32), nullable=False, default=utc_now_iso)
 
     __table_args__ = (

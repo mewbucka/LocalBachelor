@@ -64,6 +64,7 @@ class OpenAICompatibleChatProvider:
         model_id: str,
         api_key: str | None = None,
         *,
+        provider_id: str = "openai_compatible",
         extra_headers: Mapping[str, str] | None = None,
         models_path: str = "/models",
         fallback_models: Sequence[ModelInfo] = (),
@@ -74,6 +75,7 @@ class OpenAICompatibleChatProvider:
         self._base_url = _normalize_base_url(base_url)
         self._model_id = model_id.strip()
         self._api_key = api_key.strip() if api_key else None
+        self._provider_id = provider_id.strip() or "openai_compatible"
         self._extra_headers = dict(extra_headers) if extra_headers else {}
         self._models_path = models_path if models_path.startswith("/") else f"/{models_path}"
         self._fallback_models = tuple(fallback_models)
@@ -132,6 +134,20 @@ class OpenAICompatibleChatProvider:
                 payload["top_p"] = params.top_p
             if params.stop:
                 payload["stop"] = list(params.stop)
+            effort = params.reasoning_effort
+            if effort and effort != "auto":
+                if self._provider_id == "openrouter":
+                    if effort == "off":
+                        payload["reasoning"] = {"enabled": False}
+                    else:
+                        payload["reasoning"] = {"effort": effort}
+                elif self._provider_id == "openai_compatible":
+                    if effort == "off":
+                        payload["chat_template_kwargs"] = {"enable_thinking": False}
+                    else:
+                        payload["reasoning_effort"] = effort
+                else:
+                    payload["reasoning_effort"] = "none" if effort == "off" else effort
 
         url = f"{self._base_url}/chat/completions"
         headers = self._headers(accept="text/event-stream")
@@ -140,6 +156,8 @@ class OpenAICompatibleChatProvider:
         finish_reason: str | None = None
         prompt_tokens: int | None = None
         completion_tokens: int | None = None
+        predicted_per_second: float | None = None
+        prompt_per_second: float | None = None
 
         try:
             async with self._make_client(timeout=self._timeout) as client:
@@ -219,6 +237,23 @@ class OpenAICompatibleChatProvider:
                             if isinstance(ct, int) and not isinstance(ct, bool):
                                 completion_tokens = ct
 
+                        timings = chunk.get("timings")
+                        if isinstance(timings, dict):
+                            pps = timings.get("predicted_per_second")
+                            prompt_ps = timings.get("prompt_per_second")
+                            if (
+                                isinstance(pps, int | float)
+                                and not isinstance(pps, bool)
+                                and pps > 0
+                            ):
+                                predicted_per_second = float(pps)
+                            if (
+                                isinstance(prompt_ps, int | float)
+                                and not isinstance(prompt_ps, bool)
+                                and prompt_ps > 0
+                            ):
+                                prompt_per_second = float(prompt_ps)
+
                         choices = chunk.get("choices")
                         if isinstance(choices, list) and choices:
                             first = choices[0]
@@ -259,6 +294,8 @@ class OpenAICompatibleChatProvider:
             model_version=self._version,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
+            predicted_per_second=predicted_per_second,
+            prompt_per_second=prompt_per_second,
         )
 
     async def list_models(self) -> ModelListResult:

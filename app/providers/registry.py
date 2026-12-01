@@ -11,7 +11,22 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
-from app.providers.common import ModelInfo
+from app.providers.common import ModelInfo, detect_reasoning_support
+
+__all__ = [
+    "ANTHROPIC_FALLBACK_MODELS",
+    "CHAT_PROVIDER_IDS",
+    "EMBEDDING_PROVIDER_IDS",
+    "JINA_FALLBACK_MODELS",
+    "PROVIDER_SPECS",
+    "VOYAGE_FALLBACK_MODELS",
+    "AuthScheme",
+    "ProviderAdapterKind",
+    "ProviderSpec",
+    "detect_reasoning_support",
+    "get_provider_spec",
+    "serialize_provider_registry",
+]
 
 ProviderAdapterKind = Literal["openai_compatible", "anthropic", "google"]
 AuthScheme = Literal["bearer", "x-api-key", "x-goog-api-key"]

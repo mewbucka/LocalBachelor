@@ -280,8 +280,12 @@
     var activeConversationId = root.dataset.conversationId
       ? Number(root.dataset.conversationId)
       : null;
+    var activeCompactedUpToId = root.dataset.compactedUpTo
+      ? Number(root.dataset.compactedUpTo)
+      : null;
     var activeMode = "sources_only";
     var isStreaming = false;
+    var isCompacting = false;
 
     var scrollEl = document.getElementById("lb-chat-scroll") || document.getElementById("lb-chat-thread");
     var threadEl = document.getElementById("lb-chat-thread");
@@ -293,6 +297,21 @@
     var sidebarChatListEl = document.getElementById("lb-sidebar-chat-list");
     var sidebarNewChatBtn = document.getElementById("lb-sidebar-new-chat");
     var notesToggleEl = document.getElementById("lb-chat-include-notes");
+    var reasoningControlEl = document.getElementById("lb-reasoning-control");
+    var reasoningSelectEl = document.getElementById("lb-reasoning-effort");
+
+    // Agora-style context usage meter & popover elements.
+    var ctxWrapEl = document.getElementById("lb-context-meter-wrap");
+    var ctxPillBtn = document.getElementById("lb-context-pill");
+    var ctxRingFill = document.getElementById("lb-context-ring-fill");
+    var ctxPctEl = document.getElementById("lb-context-pct");
+    var ctxPopoverEl = document.getElementById("lb-context-popover");
+    var ctxPopTokensEl = document.getElementById("lb-context-pop-tokens");
+    var ctxPopPctEl = document.getElementById("lb-context-pop-pct");
+    var ctxSegbarEl = document.getElementById("lb-context-segbar");
+    var ctxBreakdownEl = document.getElementById("lb-context-breakdown");
+    var ctxCompactBtn = document.getElementById("lb-context-compact-btn");
+    var RING_CIRCUMFERENCE = 2 * Math.PI * 7.5;
 
     var initialDataNode = document.getElementById("lb-chat-initial-messages");
     var initialMessages = [];
@@ -302,6 +321,239 @@
       } catch (_e) {
         initialMessages = [];
       }
+    }
+
+    var initialContextNode = document.getElementById("lb-chat-initial-context");
+    var currentContextUsage = null;
+    if (initialContextNode) {
+      try {
+        currentContextUsage = JSON.parse(initialContextNode.textContent || "null");
+      } catch (_e) {
+        currentContextUsage = null;
+      }
+    }
+    var defaultBudget =
+      currentContextUsage && typeof currentContextUsage.budget === "number"
+        ? currentContextUsage.budget
+        : 65536;
+
+    function formatCompactTokens(n) {
+      var val = Math.max(0, Number(n) || 0);
+      if (val >= 1000000) {
+        return (val / 1000000).toFixed(2).replace(/\.?0+$/, "") + "M";
+      }
+      if (val >= 1000) {
+        return (val / 1000).toFixed(1).replace(/\.0$/, "") + "K";
+      }
+      return String(Math.round(val));
+    }
+
+    function updateCompactButtonState() {
+      if (!ctxCompactBtn) return;
+      var canCompact = Boolean(
+        activeConversationId &&
+          currentContextUsage &&
+          currentContextUsage.can_compact &&
+          !isStreaming &&
+          !isCompacting
+      );
+      ctxCompactBtn.disabled = !canCompact;
+    }
+
+    function renderContextUsage(usage) {
+      if (!usage || typeof usage !== "object") return;
+      currentContextUsage = usage;
+      if (typeof usage.compacted_up_to_message_id === "number") {
+        activeCompactedUpToId = usage.compacted_up_to_message_id;
+        root.dataset.compactedUpTo = String(activeCompactedUpToId);
+      } else if (usage.compacted_up_to_message_id === null) {
+        activeCompactedUpToId = null;
+        root.dataset.compactedUpTo = "";
+      }
+
+      var budget = Math.max(1, Number(usage.budget) || defaultBudget);
+      var used = Math.max(0, Number(usage.used) || 0);
+      var pct = Math.min(100, Math.max(0, Number(usage.percent) || 0));
+      var pctDisplay = pct >= 10 ? Math.round(pct) + "%" : pct.toFixed(1).replace(/\.0$/, "") + "%";
+
+      if (ctxPctEl) ctxPctEl.textContent = pctDisplay;
+      if (ctxRingFill) {
+        var offset = RING_CIRCUMFERENCE * (1 - pct / 100);
+        ctxRingFill.setAttribute("stroke-dasharray", RING_CIRCUMFERENCE.toFixed(2));
+        ctxRingFill.setAttribute("stroke-dashoffset", offset.toFixed(2));
+      }
+      if (ctxPillBtn) {
+        ctxPillBtn.classList.toggle("is-warn", pct >= 70 && pct < 90);
+        ctxPillBtn.classList.toggle("is-danger", pct >= 90);
+      }
+      if (ctxPopTokensEl) {
+        ctxPopTokensEl.textContent =
+          "~" +
+          formatCompactTokens(used) +
+          " / " +
+          formatCompactTokens(budget) +
+          " " +
+          window._("chat.context.tokens_unit");
+      }
+      if (ctxPopPctEl) ctxPopPctEl.textContent = pctDisplay;
+
+      var bd = usage.breakdown || {};
+      ["system", "sources", "notes", "messages", "reserved"].forEach(function (segKey) {
+        var val = Math.max(0, Number(bd[segKey]) || 0);
+        if (ctxSegbarEl) {
+          var segEl = ctxSegbarEl.querySelector('[data-seg="' + segKey + '"]');
+          if (segEl) {
+            var widthPct = Math.min(100, (val / budget) * 100);
+            segEl.style.width = widthPct.toFixed(2) + "%";
+          }
+        }
+      });
+
+      if (ctxBreakdownEl) {
+        ["system", "sources", "notes", "messages", "reserved", "free"].forEach(function (k) {
+          var el = ctxBreakdownEl.querySelector('[data-val="' + k + '"]');
+          if (el) {
+            el.textContent = formatCompactTokens(bd[k] || 0);
+          }
+        });
+      }
+      updateCompactButtonState();
+    }
+
+    function setContextPopoverOpen(open) {
+      if (!ctxPopoverEl || !ctxPillBtn) return;
+      ctxPopoverEl.hidden = !open;
+      ctxPillBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    }
+
+    function refreshContextUsage() {
+      if (!activeConversationId) {
+        var reserved = Math.min(4096, Math.floor(defaultBudget / 4));
+        renderContextUsage({
+          budget: defaultBudget,
+          used: 0,
+          free: Math.max(0, defaultBudget - reserved),
+          reserved: reserved,
+          percent: 0,
+          can_compact: false,
+          compacted_up_to_message_id: null,
+          has_compaction_summary: false,
+          breakdown: {
+            system: 0,
+            sources: 0,
+            notes: 0,
+            messages: 0,
+            reserved: reserved,
+            free: Math.max(0, defaultBudget - reserved)
+          }
+        });
+        return;
+      }
+      var qs =
+        "?mode=" +
+        encodeURIComponent(activeMode) +
+        "&include_notes=" +
+        (notesToggleEl && notesToggleEl.checked ? "true" : "false");
+      fetch("/api/conversations/" + encodeURIComponent(activeConversationId) + "/context" + qs)
+        .then(function (res) {
+          return res.ok ? res.json() : null;
+        })
+        .then(function (data) {
+          if (data) renderContextUsage(data);
+        })
+        .catch(function () {});
+    }
+
+    if (ctxPillBtn && ctxPopoverEl) {
+      ctxPillBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        var willOpen = ctxPopoverEl.hidden;
+        setContextPopoverOpen(willOpen);
+        if (willOpen) refreshContextUsage();
+      });
+      document.addEventListener("click", function (ev) {
+        if (!ctxPopoverEl.hidden && ctxWrapEl && !ctxWrapEl.contains(ev.target)) {
+          setContextPopoverOpen(false);
+        }
+      });
+      document.addEventListener("keydown", function (ev) {
+        if (ev.key === "Escape" && !ctxPopoverEl.hidden) {
+          setContextPopoverOpen(false);
+        }
+      });
+    }
+
+    function revealReasoningSelector() {
+      if (reasoningControlEl && reasoningControlEl.hidden) {
+        reasoningControlEl.hidden = false;
+        root.dataset.supportsReasoning = "true";
+      }
+    }
+
+    function insertCompactionDividerAfter(messageId) {
+      if (!threadEl) return;
+      threadEl.querySelectorAll(".lb-compaction-divider").forEach(function (el) {
+        el.remove();
+      });
+      if (!messageId) return;
+      var target = threadEl.querySelector(
+        '.lb-chat-msg[data-message-id="' + String(messageId) + '"]'
+      );
+      if (!target) return;
+      var divider = document.createElement("div");
+      divider.className = "lb-compaction-divider";
+      divider.setAttribute("role", "separator");
+      var span = document.createElement("span");
+      span.textContent = window._("chat.context.compacted_divider");
+      divider.appendChild(span);
+      target.insertAdjacentElement("afterend", divider);
+    }
+
+    if (ctxCompactBtn) {
+      ctxCompactBtn.addEventListener("click", function () {
+        if (!activeConversationId || isStreaming || isCompacting) return;
+        isCompacting = true;
+        updateCompactButtonState();
+        setStatus(window._("chat.context.compacting"), "");
+        fetch("/api/conversations/" + encodeURIComponent(activeConversationId) + "/compact", {
+          method: "POST",
+          headers: { "X-CSRF-Token": window._csrfToken() }
+        })
+          .then(function (res) {
+            return res.json().catch(function () { return {}; }).then(function (data) {
+              return { ok: res.ok, data: data };
+            });
+          })
+          .then(function (result) {
+            if (result.ok && result.data) {
+              if (result.data.compacted_up_to_message_id) {
+                activeCompactedUpToId = Number(result.data.compacted_up_to_message_id);
+                root.dataset.compactedUpTo = String(activeCompactedUpToId);
+                insertCompactionDividerAfter(activeCompactedUpToId);
+              }
+              if (result.data.context_usage) {
+                renderContextUsage(result.data.context_usage);
+              }
+              setStatus(window._("chat.context.compacted_status"), "ok");
+            } else {
+              setStatus(
+                (result.data && result.data.detail) || window._("chat.context.compact_failed"),
+                "error"
+              );
+            }
+          })
+          .catch(function () {
+            setStatus(window._("chat.context.compact_failed"), "error");
+          })
+          .finally(function () {
+            isCompacting = false;
+            updateCompactButtonState();
+          });
+      });
+    }
+
+    if (notesToggleEl) {
+      notesToggleEl.addEventListener("change", refreshContextUsage);
     }
 
     function isNearBottom() {
@@ -336,6 +588,40 @@
       if (typeof window.lbSetStreaming === "function") {
         window.lbSetStreaming(isStreaming);
       }
+      updateCompactButtonState();
+    }
+
+    function formatTelemetryText(telemetry) {
+      if (!telemetry || typeof telemetry !== "object") return "";
+      var tpsUnit = window._("chat.telemetry.tps_unit");
+      var parts = [];
+      if (typeof telemetry.gen_tps === "number" && telemetry.gen_tps > 0) {
+        parts.push(telemetry.gen_tps.toFixed(1) + " " + tpsUnit);
+      }
+      if (typeof telemetry.prompt_tps === "number" && telemetry.prompt_tps > 0) {
+        parts.push(telemetry.prompt_tps.toFixed(1) + " " + tpsUnit);
+      } else if (typeof telemetry.ttft_s === "number" && telemetry.ttft_s >= 0) {
+        parts.push(
+          window._("chat.telemetry.ttft_label") +
+            " " +
+            telemetry.ttft_s.toFixed(1) +
+            window._("chat.time_sec_suffix")
+        );
+      }
+      return parts.join(" • ");
+    }
+
+    function renderTelemetryFooter(el, telemetry) {
+      if (!el) return;
+      var text = formatTelemetryText(telemetry);
+      if (!text) {
+        el.textContent = "";
+        el.hidden = true;
+        return;
+      }
+      el.textContent = text;
+      el.title = window._("chat.telemetry.tooltip");
+      el.hidden = false;
     }
 
     function bindCitationClicks(container) {
@@ -562,6 +848,20 @@
         renderUsedSources(footer, msg.sources || []);
       }
 
+      var telemetryEl = null;
+      if (msg.role === "assistant") {
+        telemetryEl = document.createElement("div");
+        telemetryEl.className = "lb-telemetry-footer";
+        telemetryEl.hidden = true;
+        article.appendChild(telemetryEl);
+        var telData =
+          msg.telemetry ||
+          (msg.provenance && typeof msg.provenance === "object" ? msg.provenance.telemetry : null);
+        if (!provisional && telData) {
+          renderTelemetryFooter(telemetryEl, telData);
+        }
+      }
+
       // Task 5.5: "Save answer" button on persisted assistant messages (preserves citations).
       if (msg.role === "assistant" && !provisional && msg.id) {
         attachSaveAnswerButton(actionsWrap, msg);
@@ -571,6 +871,7 @@
         el: article,
         body: body,
         footer: footer,
+        telemetryEl: telemetryEl,
         warnBadge: warnBadge,
         actionsWrap: actionsWrap,
         thinkingNodes: thinkingNodes,
@@ -624,6 +925,9 @@
         var rendered = createMessageElement(m, { provisional: false, animate: false });
         threadEl.appendChild(rendered.el);
       });
+      if (activeCompactedUpToId) {
+        insertCompactionDividerAfter(activeCompactedUpToId);
+      }
       scrollToBottom({ force: true, smooth: false });
     }
 
@@ -632,6 +936,7 @@
       root.querySelectorAll(".lb-mode-btn").forEach(function (btn) {
         btn.setAttribute("aria-pressed", btn.dataset.mode === mode ? "true" : "false");
       });
+      refreshContextUsage();
     }
 
     root.querySelectorAll(".lb-mode-btn").forEach(function (btn) {
@@ -668,20 +973,38 @@
     function selectConversation(convId) {
       if (isStreaming) return;
       activeConversationId = convId;
+      activeCompactedUpToId = null;
       root.dataset.conversationId = convId ? String(convId) : "";
+      root.dataset.compactedUpTo = "";
       setActiveSidebarConversation(convId);
       syncConversationUrl(convId);
       if (!convId) {
         renderThread([]);
+        refreshContextUsage();
         return;
       }
-      fetch("/api/conversations/" + encodeURIComponent(convId) + "/messages")
-        .then(function (res) {
+      Promise.all([
+        fetch("/api/conversations/" + encodeURIComponent(convId) + "/messages").then(function (res) {
           return res.ok ? res.json() : [];
+        }),
+        fetch(
+          "/api/conversations/" +
+            encodeURIComponent(convId) +
+            "/context?mode=" +
+            encodeURIComponent(activeMode) +
+            "&include_notes=" +
+            (notesToggleEl && notesToggleEl.checked ? "true" : "false")
+        ).then(function (res) {
+          return res.ok ? res.json() : null;
         })
-        .then(function (msgs) {
-          renderThread(msgs);
-        });
+      ]).then(function (results) {
+        var msgs = results[0] || [];
+        var ctxData = results[1];
+        if (ctxData) {
+          renderContextUsage(ctxData);
+        }
+        renderThread(msgs);
+      });
     }
 
     function deleteConversation(convId, title) {
@@ -867,12 +1190,17 @@
       }
 
       try {
+        var reasoningEffort =
+          reasoningControlEl && !reasoningControlEl.hidden && reasoningSelectEl
+            ? reasoningSelectEl.value || "auto"
+            : "auto";
         var payload = {
           project_id: projectId,
           conversation_id: activeConversationId,
           message: text,
           mode: activeMode,
-          include_notes: Boolean(notesToggleEl && notesToggleEl.checked)
+          include_notes: Boolean(notesToggleEl && notesToggleEl.checked),
+          reasoning_effort: reasoningEffort
         };
         var res = await fetch("/api/chat", {
           method: "POST",
@@ -919,7 +1247,17 @@
             if (!dataLines.length) continue;
             var evData = JSON.parse(dataLines.join("\n"));
 
-            if (evName === "reasoning") {
+            if (evName === "status") {
+              if (evData.detail) {
+                setStatus(evData.detail, evData.status === "compacted" ? "ok" : "");
+              }
+              if (evData.status === "compacted" && evData.compacted_up_to_message_id) {
+                activeCompactedUpToId = Number(evData.compacted_up_to_message_id);
+                root.dataset.compactedUpTo = String(activeCompactedUpToId);
+                insertCompactionDividerAfter(activeCompactedUpToId);
+              }
+            } else if (evName === "reasoning") {
+              revealReasoningSelector();
               assistantState.reasoning += evData.delta || "";
               if (assistantNodes.thinkingNodes) {
                 assistantNodes.thinkingNodes.el.hidden = true;
@@ -936,6 +1274,7 @@
               assistantState.content += evData.delta || "";
               var parsedLive = extractThinkTags(assistantState.content);
               if (parsedLive.reasoning && assistantNodes.reasoningNodes) {
+                revealReasoningSelector();
                 var merged = assistantState.reasoning
                   ? assistantState.reasoning + "\n" + parsedLive.reasoning
                   : parsedLive.reasoning;
@@ -990,6 +1329,12 @@
                 );
                 syncConversationUrl(activeConversationId);
               }
+              if (evData.telemetry && assistantNodes.telemetryEl) {
+                renderTelemetryFooter(assistantNodes.telemetryEl, evData.telemetry);
+              }
+              if (evData.context_usage) {
+                renderContextUsage(evData.context_usage);
+              }
               setStatus("", "");
               setStreamingState(false);
             } else if (evName === "error") {
@@ -1040,6 +1385,11 @@
     }
 
     renderThread(initialMessages);
+    if (currentContextUsage) {
+      renderContextUsage(currentContextUsage);
+    } else {
+      refreshContextUsage();
+    }
   }
 
   if (document.readyState === "loading") {
