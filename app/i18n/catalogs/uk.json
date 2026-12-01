@@ -173,5 +173,6 @@
   "sources.error.empty_file": "Завантажений файл порожній",
   "sources.error.upload": "Не вдалося завантажити файл",
   "sources.error.url_blocked": "URL заблоковано політикою безпеки",
-  "sources.error.url_fetch_failed": "Не вдалося завантажити URL"
+  "sources.error.url_fetch_failed": "Не вдалося завантажити URL",
+  "retrieval.error.empty_query": "Пошуковий запит не може бути порожнім"
 }

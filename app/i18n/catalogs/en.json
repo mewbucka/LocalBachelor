@@ -173,5 +173,6 @@
   "sources.error.empty_file": "Uploaded file is empty",
   "sources.error.upload": "Failed to upload file",
   "sources.error.url_blocked": "URL is blocked by security policy",
-  "sources.error.url_fetch_failed": "Could not fetch the URL"
+  "sources.error.url_fetch_failed": "Could not fetch the URL",
+  "retrieval.error.empty_query": "Search query cannot be empty"
 }

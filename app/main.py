@@ -25,6 +25,7 @@ from app.api.jobs import router as jobs_router
 from app.api.lang import router as lang_router
 from app.api.pages import router as pages_router
 from app.api.projects import router as projects_router
+from app.api.retrieval import router as retrieval_router
 from app.api.settings import router as settings_router
 from app.api.settings_page import router as settings_page_router
 from app.api.setup import router as setup_router
@@ -416,6 +417,7 @@ def create_app(config_path: str | Path = "config.yaml") -> FastAPI:
     app.include_router(pages_router)
     app.include_router(projects_router)
     app.include_router(sources_router)
+    app.include_router(retrieval_router)
     app.include_router(jobs_router)
     app.include_router(settings_router)
     app.include_router(theme_router)
