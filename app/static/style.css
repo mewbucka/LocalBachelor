@@ -1897,10 +1897,27 @@ a.lb-toggle-btn:hover {
   color: var(--muted);
 }
 
+.lb-setting-subhint[hidden] {
+  display: none;
+}
+
 .lb-setting-warning {
   margin: 0.15rem 0 0;
   font-size: 0.78rem;
   color: var(--warning);
+}
+
+.lb-setting-warning[hidden] {
+  display: none;
+}
+
+.lb-secret-input[data-masked-saved="true"] {
+  letter-spacing: 0.1em;
+  color: var(--muted);
+}
+
+.lb-clear-secret-btn[hidden] {
+  display: none;
 }
 
 .lb-setting-control {

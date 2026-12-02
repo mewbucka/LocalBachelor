@@ -15,11 +15,12 @@ from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 
-from app.api.settings import _effective_entries, _secrets
+from app.api.settings import _api_key_status_by_provider, _effective_entries, _secrets
 from app.core.auth import get_current_user
 from app.core.settings_registry import (
     CLEAR_TOKEN,
     MASKED,
+    MASKED_SENTINEL,
     SECTION_ORDER,
     SETTING_SPECS,
     SettingSpec,
@@ -228,7 +229,11 @@ def settings_page(
     is_admin = user.role == "admin"
     effective_scope = "admin_default" if is_admin and scope == "admin_default" else "personal"
     locale = request_locale(request)
-    entries = _effective_entries(user, db, _secrets(request), scope=effective_scope)
+    secrets = _secrets(request)
+    entries = _effective_entries(user, db, secrets, scope=effective_scope)
+    api_key_status_by_provider = _api_key_status_by_provider(
+        user, db, secrets, scope=effective_scope
+    )
     sections = _build_sections(entries, locale, is_admin=is_admin, scope=effective_scope)
     provider_registry = serialize_provider_registry(lambda key: translate(key, locale))
 
@@ -248,6 +253,8 @@ def settings_page(
             ),
             "clear_token": CLEAR_TOKEN,
             "masked_token": MASKED,
+            "masked_sentinel": MASKED_SENTINEL,
+            "api_key_status_by_provider": api_key_status_by_provider,
             "provider_registry": provider_registry,
         },
     )

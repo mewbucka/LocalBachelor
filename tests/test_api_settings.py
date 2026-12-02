@@ -35,7 +35,7 @@ from sqlalchemy import select
 from app.config import load_settings
 from app.core.csrf import CSRF_COOKIE
 from app.core.secrets import SecretsBox, is_fernet_token
-from app.core.settings_registry import CLEAR_TOKEN
+from app.core.settings_registry import CLEAR_TOKEN, MASKED_SENTINEL
 from app.main import create_app
 from app.models import Base, Setting
 from app.repositories.settings import SettingsRepository
@@ -251,6 +251,17 @@ def test_get_settings_returns_every_registered_key(client):
         "searxng_url",
         "chunk_target_tokens",
         "chunk_overlap_tokens",
+        "api_key_status_by_provider",
+    }
+    assert data["api_key_status_by_provider"]["chat"]["openai_compatible"] == {
+        "has_key": False,
+        "scope": "code_default",
+        "re_enter_required": False,
+    }
+    assert data["api_key_status_by_provider"]["embed"]["openai_compatible"] == {
+        "has_key": False,
+        "scope": "code_default",
+        "re_enter_required": False,
     }
     assert data["theme"] == {"value": "light", "source": "code_default"}
     assert data["default_chat_mode"] == {"value": "assisted", "source": "code_default"}
@@ -1083,3 +1094,444 @@ def test_settings_url_normalization_and_model_discovery(client, app):
     assert 'data-fetch-kind="chat"' in html
     assert 'data-fetch-kind="embeddings"' in html
     assert "Fetch models" in html
+
+
+# -- per-provider encrypted API key persistence & masked saved-key UI ---------
+
+
+def test_per_provider_api_keys_survive_switching_for_chat_and_embeddings(client, app):
+    """Saving key A -> switching to B (with key B or none) -> switching back preserves key A."""
+    seen_headers: list[dict[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_headers.append(
+            {
+                "url": str(request.url),
+                "authorization": request.headers.get("authorization") or "",
+                "x-goog-api-key": request.headers.get("x-goog-api-key") or "",
+            }
+        )
+        if "generativelanguage.googleapis.com" in str(request.url):
+            if request.url.path.endswith("/models"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "models": [
+                            {
+                                "name": "models/gemini-2.5-flash",
+                                "displayName": "Gemini 2.5 Flash",
+                                "supportedGenerationMethods": ["generateContent"],
+                            },
+                            {
+                                "name": "models/text-embedding-004",
+                                "displayName": "Text Embedding 004",
+                                "supportedGenerationMethods": ["embedContent"],
+                            },
+                        ]
+                    },
+                )
+            if ":embedContent" in request.url.path:
+                return httpx.Response(200, json={"embedding": {"values": [1.0, 0.0, 0.0]}})
+            return httpx.Response(200, json={"candidates": []})
+        if request.url.path.endswith("/embeddings"):
+            return httpx.Response(
+                200, json={"data": [{"index": 0, "embedding": [1.0, 0.0, 0.0]}]}
+            )
+        if "/models" in request.url.path:
+            return httpx.Response(
+                200,
+                json={"data": [{"id": "openai/gpt-4.1-mini"}, {"id": "text-embedding-3-small"}]},
+            )
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n',
+        )
+
+    app.state.provider_transport = httpx.MockTransport(handler)
+    csrf = _login(client, "alice", "alice-pass")
+
+    # 1. Save OpenRouter chat key A.
+    r1 = client.put(
+        "/api/settings",
+        json={
+            "chat_provider": "openrouter",
+            "chat_base_url": "https://openrouter.ai/api/v1",
+            "chat_model_id": "openai/gpt-4.1-mini",
+            "chat_api_key": "sk-or-alpha",
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert r1.status_code == 200
+    assert r1.json()["chat_api_key"] == "***"
+    assert "sk-or-alpha" not in r1.text
+
+    # 2. Switch to Google with key B.
+    r2 = client.put(
+        "/api/settings",
+        json={
+            "chat_provider": "google",
+            "chat_base_url": "https://generativelanguage.googleapis.com/v1beta",
+            "chat_model_id": "gemini-2.5-flash",
+            "chat_api_key": "goog-beta-key",
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert r2.status_code == 200
+    assert "goog-beta-key" not in r2.text
+
+    # Both OpenRouter and Google report has_key=True in metadata.
+    s_resp = client.get("/api/settings")
+    assert "sk-or-alpha" not in s_resp.text
+    assert "goog-beta-key" not in s_resp.text
+    status_chat = s_resp.json()["api_key_status_by_provider"]["chat"]
+    assert status_chat["openrouter"] == {
+        "has_key": True,
+        "scope": "own",
+        "re_enter_required": False,
+    }
+    assert status_chat["google"] == {
+        "has_key": True,
+        "scope": "own",
+        "re_enter_required": False,
+    }
+    assert status_chat["openai_compatible"]["has_key"] is False
+
+    # 3. Switch to keyless local openai_compatible (no key submitted).
+    r3 = client.put(
+        "/api/settings",
+        json={
+            "chat_provider": "openai_compatible",
+            "chat_base_url": "http://127.0.0.1:8080/v1",
+            "chat_model_id": "openai/gpt-4.1-mini",
+            "chat_api_key": "",
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert r3.status_code == 200
+    assert r3.json()["chat_api_key"] is None
+    assert client.get("/api/settings").json()["chat_api_key"] == {
+        "value": None,
+        "source": "code_default",
+    }
+
+    # Test local provider -> sends NO Authorization header (keys A & B do not bleed over).
+    seen_headers.clear()
+    t_local = client.post(
+        "/api/settings/test/chat",
+        json={},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert t_local.status_code == 200
+    assert t_local.json()["ok"] is True
+    assert seen_headers and seen_headers[-1]["authorization"] == ""
+
+    # Unsaved provider dropdown test/models for openrouter resolves saved key A automatically!
+    seen_headers.clear()
+    m_or = client.post(
+        "/api/settings/models/chat",
+        json={
+            "chat_provider": "openrouter",
+            "chat_base_url": "https://openrouter.ai/api/v1",
+            "chat_api_key": "",
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert m_or.status_code == 200
+    assert m_or.json()["ok"] is True
+    assert seen_headers[-1]["authorization"] == "Bearer sk-or-alpha"
+
+    # 4. Switch back to OpenRouter with untouched masked sentinel -> key A is still active & intact.
+    r4 = client.put(
+        "/api/settings",
+        json={
+            "chat_provider": "openrouter",
+            "chat_base_url": "https://openrouter.ai/api/v1",
+            "chat_model_id": "openai/gpt-4.1-mini",
+            "chat_api_key": MASKED_SENTINEL,
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert r4.status_code == 200
+    assert r4.json()["chat_api_key"] == "***"
+    seen_headers.clear()
+    t_or = client.post(
+        "/api/settings/test/chat",
+        json={"chat_api_key": MASKED_SENTINEL},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert t_or.status_code == 200
+    assert seen_headers[0]["authorization"] == "Bearer sk-or-alpha"
+
+    # 5. Same per-provider persistence for embeddings (openai -> google -> openai).
+    assert (
+        client.put(
+            "/api/settings",
+            json={
+                "embedding_provider": "openai",
+                "embedding_base_url": "https://api.openai.com/v1",
+                "embedding_model_id": "text-embedding-3-small",
+                "embedding_api_key": "sk-emb-openai",
+            },
+            headers={"X-CSRF-Token": csrf},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.put(
+            "/api/settings",
+            json={
+                "embedding_provider": "google",
+                "embedding_base_url": "https://generativelanguage.googleapis.com/v1beta",
+                "embedding_model_id": "text-embedding-004",
+                "embedding_api_key": "goog-emb-key",
+            },
+            headers={"X-CSRF-Token": csrf},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.put(
+            "/api/settings",
+            json={
+                "embedding_provider": "openai",
+                "embedding_base_url": "https://api.openai.com/v1",
+                "embedding_model_id": "text-embedding-3-small",
+                "embedding_api_key": "",
+            },
+            headers={"X-CSRF-Token": csrf},
+        ).status_code
+        == 200
+    )
+    seen_headers.clear()
+    t_emb = client.post(
+        "/api/settings/test/embeddings",
+        json={},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert t_emb.status_code == 200
+    assert t_emb.json()["ok"] is True
+    assert seen_headers[-1]["authorization"] == "Bearer sk-emb-openai"
+    emb_meta = client.get("/api/settings").json()["api_key_status_by_provider"]["embed"]
+    assert emb_meta["openai"]["has_key"] is True
+    assert emb_meta["google"]["has_key"] is True
+
+
+def test_clear_provider_b_key_does_not_affect_provider_a_key(client, app, box):
+    """Clearing Provider B's API key leaves Provider A's encrypted key intact."""
+    csrf = _login(client, "alice", "alice-pass")
+    client.put(
+        "/api/settings",
+        json={"chat_provider": "openrouter", "chat_api_key": "sk-keep-openrouter"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    client.put(
+        "/api/settings",
+        json={"chat_provider": "google", "chat_api_key": "sk-clear-google"},
+        headers={"X-CSRF-Token": csrf},
+    )
+
+    # Clear Google while Google is selected.
+    clr = client.put(
+        "/api/settings?provider=google",
+        json={"chat_api_key": CLEAR_TOKEN},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert clr.status_code == 200
+    assert clr.json() == {"chat_api_key": None}
+
+    meta = client.get("/api/settings").json()["api_key_status_by_provider"]["chat"]
+    assert meta["google"] == {
+        "has_key": False,
+        "scope": "code_default",
+        "re_enter_required": False,
+    }
+    assert meta["openrouter"] == {
+        "has_key": True,
+        "scope": "own",
+        "re_enter_required": False,
+    }
+
+    # Verify OpenRouter's key in DB still decrypts to original value.
+    session = app.state.session_factory()
+    try:
+        alice = UserRepository(session, None).get_by_username("alice")
+        assert alice is not None
+        repo = SettingsRepository(session, alice.id, actor=alice, secrets=box)
+        assert repo.get_provider_secret("chat_api_key", "openrouter") == "sk-keep-openrouter"
+        assert repo.get_provider_secret("chat_api_key", "google") is None
+    finally:
+        session.close()
+
+
+def test_masked_sentinel_ui_rendering_and_preservation_en_uk(page_client, page_app, box):
+    """Settings UI pre-fills 28-dot masked sentinel without ever leaking plaintext keys."""
+    csrf_en = _login(page_client, "alice", "alice-pass")
+    page_client.put(
+        "/api/settings",
+        json={"chat_provider": "openrouter", "chat_api_key": "sk-ui-topsecret-en"},
+        headers={"X-CSRF-Token": csrf_en},
+    )
+
+    # Submitting untouched masked sentinel preserves the real encrypted key.
+    keep_res = page_client.put(
+        "/api/settings",
+        json={"chat_provider": "openrouter", "chat_api_key": MASKED_SENTINEL},
+        headers={"X-CSRF-Token": csrf_en},
+    )
+    assert keep_res.status_code == 200
+    assert keep_res.json()["chat_api_key"] == "***"
+
+    html_en = page_client.get("/settings").text
+    assert "sk-ui-topsecret-en" not in html_en
+    assert f'value="{MASKED_SENTINEL}"' in html_en
+    assert 'data-masked-saved="true"' in html_en
+    assert "Key saved (leave empty to keep unchanged)" in html_en
+    assert 'id="api-key-status-by-provider"' in html_en
+    assert "syncSecretRowForProvider" in html_en
+
+    # Verify DB still decrypts to original key (NOT the 28-dot sentinel).
+    session = page_app.state.session_factory()
+    try:
+        alice = UserRepository(session, None).get_by_username("alice")
+        assert alice is not None
+        repo = SettingsRepository(session, alice.id, actor=alice, secrets=box)
+        assert repo.get_provider_secret("chat_api_key", "openrouter") == "sk-ui-topsecret-en"
+    finally:
+        session.close()
+
+    # Ukrainian user (petr): verify tenant isolation (cannot see Alice's key) and UK UI text.
+    csrf_uk = _login(page_client, "petr", "petr-pass")
+    uk_before = page_client.get("/settings")
+    assert "sk-ui-topsecret-en" not in uk_before.text
+    uk_meta = page_client.get("/api/settings").json()["api_key_status_by_provider"]["chat"]
+    assert uk_meta["openrouter"]["has_key"] is False
+
+    page_client.put(
+        "/api/settings",
+        json={"chat_provider": "openrouter", "chat_api_key": "sk-ui-topsecret-uk"},
+        headers={"X-CSRF-Token": csrf_uk},
+    )
+    html_uk = page_client.get("/settings").text
+    assert "sk-ui-topsecret-uk" not in html_uk
+    assert f'value="{MASKED_SENTINEL}"' in html_uk
+    assert 'data-masked-saved="true"' in html_uk
+    assert "Ключ збережено (залиште порожнім, щоб не змінювати)" in html_uk
+    assert "Очистити" in html_uk
+    assert "Особисте" in html_uk
+
+
+def test_per_provider_keys_admin_defaults_and_tenant_isolation(page_client, page_app):
+    """Admin defaults apply per provider; User A's personal keys never leak to User B."""
+    seen_auth: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_auth.append(request.headers.get("authorization"))
+        return httpx.Response(200, json={"data": [{"id": "m"}]})
+
+    page_app.state.provider_transport = httpx.MockTransport(handler)
+
+    # Admin stores shared admin-default key for OpenRouter.
+    admin_csrf = _login(page_client, "admin", "admin-pass")
+    assert (
+        page_client.put(
+            "/api/settings/defaults",
+            json={
+                "chat_provider": "openrouter",
+                "chat_api_key": "sk-admin-shared-or",
+            },
+            headers={"X-CSRF-Token": admin_csrf},
+        ).status_code
+        == 200
+    )
+
+    # Alice stores a personal key for OpenAI and overrides OpenRouter personally.
+    alice_csrf = _login(page_client, "alice", "alice-pass")
+    assert (
+        page_client.put(
+            "/api/settings",
+            json={"chat_provider": "openai", "chat_api_key": "sk-alice-openai"},
+            headers={"X-CSRF-Token": alice_csrf},
+        ).status_code
+        == 200
+    )
+    assert (
+        page_client.put(
+            "/api/settings",
+            json={"chat_provider": "openrouter", "chat_api_key": "sk-alice-or"},
+            headers={"X-CSRF-Token": alice_csrf},
+        ).status_code
+        == 200
+    )
+
+    # Petr (User B) inherits admin-default OpenRouter key, NEVER sees Alice's keys.
+    petr_csrf = _login(page_client, "petr", "petr-pass")
+    petr_get = page_client.get("/api/settings")
+    assert "sk-alice-openai" not in petr_get.text
+    assert "sk-alice-or" not in petr_get.text
+    assert "sk-admin-shared-or" not in petr_get.text
+    petr_meta = petr_get.json()["api_key_status_by_provider"]["chat"]
+    assert petr_meta["openrouter"] == {
+        "has_key": True,
+        "scope": "admin_default",
+        "re_enter_required": False,
+    }
+    assert petr_meta["openai"] == {
+        "has_key": False,
+        "scope": "code_default",
+        "re_enter_required": False,
+    }
+
+    seen_auth.clear()
+    page_client.post(
+        "/api/settings/test/chat",
+        json={"chat_provider": "openai", "chat_base_url": "https://api.openai.com/v1"},
+        headers={"X-CSRF-Token": petr_csrf},
+    )
+    assert seen_auth == [None]
+
+
+def test_legacy_single_row_api_key_migrates_seamlessly_on_provider_switch(client, app, box):
+    """Existing single chat_api_key row migrates to its provider on switch without data loss."""
+    session = app.state.session_factory()
+    try:
+        alice = UserRepository(session, None).get_by_username("alice")
+        assert alice is not None
+        repo = SettingsRepository(session, alice.id, actor=alice, secrets=box)
+        repo.set("chat_provider", "openrouter")
+        repo.set("chat_api_key", "sk-legacy-openrouter")
+        session.commit()
+    finally:
+        session.close()
+
+    csrf = _login(client, "alice", "alice-pass")
+    before = client.get("/api/settings").json()
+    assert before["chat_api_key"] == {"value": "***", "source": "own"}
+    assert before["api_key_status_by_provider"]["chat"]["openrouter"]["has_key"] is True
+    assert before["api_key_status_by_provider"]["chat"]["google"]["has_key"] is False
+
+    # Switch to google (no key) -> legacy key migrates to chat_api_key:openrouter.
+    client.put(
+        "/api/settings",
+        json={"chat_provider": "google", "chat_api_key": ""},
+        headers={"X-CSRF-Token": csrf},
+    )
+    after_switch = client.get("/api/settings").json()
+    assert after_switch["chat_api_key"] == {"value": None, "source": "code_default"}
+    assert after_switch["api_key_status_by_provider"]["chat"]["openrouter"]["has_key"] is True
+    assert after_switch["api_key_status_by_provider"]["chat"]["google"]["has_key"] is False
+
+    # Switch back to openrouter -> legacy key still decrypts cleanly.
+    client.put(
+        "/api/settings",
+        json={"chat_provider": "openrouter", "chat_api_key": ""},
+        headers={"X-CSRF-Token": csrf},
+    )
+    session = app.state.session_factory()
+    try:
+        alice = UserRepository(session, None).get_by_username("alice")
+        assert alice is not None
+        repo = SettingsRepository(session, alice.id, actor=alice, secrets=box)
+        assert repo.get_provider_secret("chat_api_key", "openrouter") == "sk-legacy-openrouter"
+    finally:
+        session.close()

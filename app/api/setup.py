@@ -293,6 +293,7 @@ def setup_submit(
         c_prov = chat_provider.strip()
         has_chat_config = bool(c_url or c_model or c_key)
         if has_chat_config:
+            effective_c_prov = c_prov if c_prov in CHAT_PROVIDER_IDS else "openai_compatible"
             if c_prov in CHAT_PROVIDER_IDS:
                 admin_settings.set("chat_provider", c_prov)
                 spec = get_provider_spec(c_prov)
@@ -304,7 +305,7 @@ def setup_submit(
             if c_model:
                 admin_settings.set("chat_model_id", c_model)
             if c_key:
-                admin_settings.set("chat_api_key", c_key)
+                admin_settings.set_provider_secret("chat_api_key", effective_c_prov, c_key)
 
     if skip_embeddings != "1":
         e_url = embedding_base_url.strip()
@@ -313,6 +314,7 @@ def setup_submit(
         e_prov = embedding_provider.strip()
         has_emb_config = bool(e_url or e_model or e_key)
         if has_emb_config:
+            effective_e_prov = e_prov if e_prov in EMBEDDING_PROVIDER_IDS else "openai_compatible"
             if e_prov in EMBEDDING_PROVIDER_IDS:
                 admin_settings.set("embedding_provider", e_prov)
                 spec = get_provider_spec(e_prov)
@@ -324,7 +326,7 @@ def setup_submit(
             if e_model:
                 admin_settings.set("embedding_model_id", e_model)
             if e_key:
-                admin_settings.set("embedding_api_key", e_key)
+                admin_settings.set_provider_secret("embedding_api_key", effective_e_prov, e_key)
 
     raw_budget = prompt_context_budget.strip()
     if raw_budget:

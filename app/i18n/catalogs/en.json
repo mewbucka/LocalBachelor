@@ -92,7 +92,7 @@
   "settings.save_error": "Failed to save settings",
   "settings.clear_key": "Clear",
   "settings.reset_default": "Reset",
-  "settings.key_stored_hint": "Stored (leave blank to keep)",
+  "settings.key_stored_hint": "Key saved (leave empty to keep unchanged)",
   "settings.test": "Test connection",
   "settings.testing": "Testing…",
   "settings.fetch_models": "Fetch models",

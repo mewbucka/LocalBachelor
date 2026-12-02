@@ -49,7 +49,10 @@ from app.providers.vectorstore import (
     VectorRecord,
     upsert_fts_rows,
 )
-from app.repositories.settings import SettingsRepository
+from app.repositories.settings import (
+    SettingsRepository,
+    resolve_effective_provider_secret,
+)
 from app.repositories.sources import SourceRepository
 from app.services.chunker import ChunkConfig, chunk_document
 from app.services.extractors import ExtractionError, parse_document
@@ -86,20 +89,23 @@ def resolve_user_embedding_provider(
     admin_repo = SettingsRepository(session, None, actor=user, secrets=secrets)
     config: dict[str, object] = {}
 
+    secret_keys: list[str] = []
     for key in keys_in_section("embeddings"):
         spec = SETTING_SPECS[key]
         if spec.secret:
-            own_state = own_repo.secret_state(key)
-            if own_state == "stored":
-                config[key] = own_repo.get_secret(key) or ""
-            elif own_state == "undecryptable":
-                config[key] = ""
-            else:
-                config[key] = admin_repo.get_secret(key) or ""
+            secret_keys.append(key)
             continue
         own = own_repo.get(key) if spec.scope == "personal" else None
         val, _ = resolve_effective_value(spec, own, admin_repo.get(key))
         config[key] = val
+
+    emb_provider_id = str(
+        config.get("embedding_provider") or SETTING_SPECS["embedding_provider"].default
+    )
+    for key in secret_keys:
+        config[key] = resolve_effective_provider_secret(
+            key, emb_provider_id, own_repo, admin_repo
+        )
 
     return build_embedding_provider(config, transport=transport)
 

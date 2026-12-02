@@ -18,7 +18,9 @@
 <div class="lb-settings"
      data-scope="{{ scope }}"
      data-save-endpoint="{{ save_endpoint }}"
-     data-clear-token="{{ clear_token }}">
+     data-clear-token="{{ clear_token }}"
+     data-masked-token="{{ masked_token }}"
+     data-masked-sentinel="{{ masked_sentinel }}">
   <h1>{{ _("settings.title") }}</h1>
 
   {% if is_admin %}
@@ -59,10 +61,15 @@
           {% if item.hint %}
           <span class="lb-setting-subhint">{{ item.hint }}</span>
           {% endif %}
-          {% if item.secret and item.secret_stored and not item.re_enter %}
-          <span class="lb-setting-subhint">{{ _("settings.key_stored_hint") }}</span>
-          {% endif %}
-          {% if item.re_enter %}
+          {% if item.secret %}
+          <span class="lb-setting-subhint lb-secret-stored-hint"
+                data-secret-hint="{{ item.key }}"
+                {% if not (item.secret_stored and not item.re_enter) %}hidden{% endif %}>{{ _("settings.key_stored_hint") }}</span>
+          <p class="lb-setting-warning lb-secret-reenter-warning"
+             data-secret-reenter="{{ item.key }}"
+             role="alert"
+             {% if not item.re_enter %}hidden{% endif %}>{% if item.re_enter %}{{ _("settings.re_enter_required") }}{% endif %}</p>
+          {% elif item.re_enter %}
           <p class="lb-setting-warning" role="alert">{{ _("settings.re_enter_required") }}</p>
           {% endif %}
         </div>
@@ -106,15 +113,16 @@
             <span class="lb-setting-switch-text">{{ _("settings.toggle.enabled") if item.checked else _("settings.toggle.disabled") }}</span>
           </label>
           {% elif item.input_type == "password" %}
-          <input class="lb-setting-input"
+          <input class="lb-setting-input lb-secret-input"
                  id="setting-{{ item.key }}"
                  name="{{ item.key }}"
                  type="password"
                  autocomplete="new-password"
-                 value=""
+                 value="{{ masked_sentinel if item.secret_stored else '' }}"
                  placeholder="{{ item.placeholder }}"
                  data-setting-key="{{ item.key }}"
                  data-setting-type="secret"
+                 data-masked-saved="{{ 'true' if item.secret_stored else 'false' }}"
                  {% if not item.editable %}disabled aria-disabled="true"{% endif %}>
           {% else %}
           <input class="lb-setting-input"
@@ -142,11 +150,12 @@
           </button>
           {% endif %}
 
-          <span class="lb-setting-badge lb-source-{{ item.source }}">{{ item.source_label }}</span>
+          <span class="lb-setting-badge lb-source-{{ item.source }}" data-setting-badge="{{ item.key }}">{{ item.source_label }}</span>
 
-          {% if item.can_clear_secret %}
+          {% if item.secret and item.editable %}
           <button type="button" class="lb-btn lb-btn-danger lb-btn-compact lb-clear-secret-btn"
-                  data-clear-key="{{ item.key }}">
+                  data-clear-key="{{ item.key }}"
+                  {% if not item.can_clear_secret %}hidden{% endif %}>
             {{ _("settings.clear_key") }}
           </button>
           {% endif %}
@@ -233,6 +242,7 @@
 </dialog>
 
 <script type="application/json" id="provider-registry">{{ provider_registry|tojson }}</script>
+<script type="application/json" id="api-key-status-by-provider">{{ api_key_status_by_provider|tojson }}</script>
 
 <script>
   (function () {
@@ -241,12 +251,22 @@
     var scope = root.dataset.scope || "personal";
     var saveEndpoint = root.dataset.saveEndpoint || "/api/settings";
     var clearToken = root.dataset.clearToken || "__clear__";
+    var maskedToken = root.dataset.maskedToken || "***";
+    var maskedSentinel = root.dataset.maskedSentinel || "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022";
 
     var registryEl = document.getElementById("provider-registry");
     var rawRegistry = { chat: [], embeddings: [] };
     if (registryEl) {
       try {
         rawRegistry = JSON.parse(registryEl.textContent || "{}") || rawRegistry;
+      } catch (_err) {}
+    }
+
+    var keyStatusEl = document.getElementById("api-key-status-by-provider");
+    var apiKeyStatusByProvider = { chat: {}, embed: {} };
+    if (keyStatusEl) {
+      try {
+        apiKeyStatusByProvider = JSON.parse(keyStatusEl.textContent || "{}") || apiKeyStatusByProvider;
       } catch (_err) {}
     }
 
@@ -272,14 +292,85 @@
       chat: "chat_base_url",
       embeddings: "embedding_base_url"
     };
+    var secretKeyByKind = {
+      chat: "chat_api_key",
+      embeddings: "embedding_api_key"
+    };
+    var statusBucketByKind = {
+      chat: "chat",
+      embeddings: "embed"
+    };
+    var kindBySecretKey = {
+      chat_api_key: "chat",
+      embedding_api_key: "embeddings"
+    };
     var localUrlPlaceholderByKind = {
       chat: "http://127.0.0.1:8080/v1",
       embeddings: "http://127.0.0.1:8081/v1"
     };
+    var initialProviderByKind = { chat: "", embeddings: "" };
 
     function getProviderSpec(kind, providerId) {
       var map = providersByKind[kind] || {};
       return map[providerId] || map.openai_compatible || null;
+    }
+
+    function getProviderKeyStatus(kind, providerId) {
+      var bucket = statusBucketByKind[kind];
+      var map = (bucket && apiKeyStatusByProvider[bucket]) || {};
+      return map[providerId] || { has_key: false, scope: "code_default", re_enter_required: false };
+    }
+
+    function canClearForScope(keyScope) {
+      return (
+        (scope === "personal" && keyScope === "own") ||
+        (scope === "admin_default" && keyScope === "admin_default")
+      );
+    }
+
+    function syncSecretRowForProvider(kind, providerId) {
+      var secretKey = secretKeyByKind[kind];
+      if (!secretKey) return;
+      var input = document.getElementById("setting-" + secretKey);
+      var hintEl = root.querySelector('[data-secret-hint="' + secretKey + '"]');
+      var reenterEl = root.querySelector('[data-secret-reenter="' + secretKey + '"]');
+      var badgeEl = root.querySelector('[data-setting-badge="' + secretKey + '"]');
+      var clearBtn = root.querySelector('[data-clear-key="' + secretKey + '"]');
+      var info = getProviderKeyStatus(kind, providerId);
+      var hasKey = Boolean(info.has_key);
+      var keyScope = info.scope || "code_default";
+      var reEnter = Boolean(info.re_enter_required);
+
+      if (input) {
+        if (hasKey) {
+          input.value = maskedSentinel;
+          input.dataset.maskedSaved = "true";
+          input.placeholder = maskedToken;
+        } else {
+          input.value = "";
+          input.dataset.maskedSaved = "false";
+          input.placeholder = window._("settings.not_set");
+        }
+      }
+      if (hintEl) {
+        hintEl.hidden = !(hasKey && !reEnter);
+      }
+      if (reenterEl) {
+        if (reEnter) {
+          reenterEl.textContent = window._("settings.re_enter_required");
+          reenterEl.hidden = false;
+        } else {
+          reenterEl.textContent = "";
+          reenterEl.hidden = true;
+        }
+      }
+      if (badgeEl) {
+        badgeEl.className = "lb-setting-badge lb-source-" + keyScope;
+        badgeEl.textContent = window._("settings.source." + keyScope);
+      }
+      if (clearBtn) {
+        clearBtn.hidden = !canClearForScope(keyScope);
+      }
     }
 
     function collectSectionPayload(form) {
@@ -288,7 +379,13 @@
         if (el.disabled) return;
         var key = el.dataset.settingKey;
         var kind = el.dataset.settingType;
-        if (kind === "int") {
+        if (kind === "secret") {
+          if (el.dataset.maskedSaved === "true" || el.value === maskedSentinel) {
+            payload[key] = "";
+          } else {
+            payload[key] = el.value;
+          }
+        } else if (kind === "int") {
           var parsed = parseInt(el.value, 10);
           payload[key] = Number.isNaN(parsed) ? el.value : parsed;
         } else if (kind === "float") {
@@ -302,6 +399,40 @@
       });
       return payload;
     }
+
+    // -- Masked saved-key input focus / input / blur interactions -------------
+    ["chat", "embeddings"].forEach(function (kind) {
+      var secretKey = secretKeyByKind[kind];
+      var providerKey = providerKeyByKind[kind];
+      var secretInput = document.getElementById("setting-" + secretKey);
+      var providerSelect = document.getElementById("setting-" + providerKey);
+      if (!secretInput) return;
+
+      secretInput.addEventListener("focus", function () {
+        if (secretInput.dataset.maskedSaved === "true") {
+          secretInput.value = "";
+          secretInput.dataset.maskedSaved = "false";
+        }
+      });
+
+      secretInput.addEventListener("input", function () {
+        if (secretInput.dataset.maskedSaved === "true" && secretInput.value !== maskedSentinel) {
+          if (secretInput.value.indexOf(maskedSentinel) === 0) {
+            secretInput.value = secretInput.value.slice(maskedSentinel.length);
+          }
+          secretInput.dataset.maskedSaved = "false";
+        }
+      });
+
+      secretInput.addEventListener("blur", function () {
+        var activeProvider = providerSelect ? providerSelect.value : "openai_compatible";
+        var info = getProviderKeyStatus(kind, activeProvider);
+        if (!secretInput.value.trim() && info.has_key) {
+          secretInput.value = maskedSentinel;
+          secretInput.dataset.maskedSaved = "true";
+        }
+      });
+    });
 
     root.querySelectorAll(".lb-setting-checkbox").forEach(function (checkbox) {
       checkbox.addEventListener("change", function () {
@@ -336,7 +467,7 @@
       updateBudgetWarning();
     }
 
-    // -- Provider switching: auto-fill default base_url & update placeholders --
+    // -- Provider switching: auto-fill base_url, placeholders & API key state --
     var customUrlMemory = { chat: "", embeddings: "" };
     ["chat", "embeddings"].forEach(function (kind) {
       var providerSelect = document.getElementById("setting-" + providerKeyByKind[kind]);
@@ -345,6 +476,7 @@
       if (!providerSelect || !urlInput || !modelInput) return;
 
       var prevProviderId = providerSelect.value || "openai_compatible";
+      initialProviderByKind[kind] = prevProviderId;
       if (prevProviderId === "openai_compatible" && urlInput.value.trim()) {
         customUrlMemory[kind] = urlInput.value.trim();
       }
@@ -372,6 +504,7 @@
           urlInput.placeholder = nextSpec.default_base_url || localUrlPlaceholderByKind[kind] || "";
           modelInput.placeholder = nextSpec.model_placeholder || "";
         }
+        syncSecretRowForProvider(kind, nextProviderId);
         prevProviderId = nextProviderId;
       });
     });
@@ -415,12 +548,22 @@
     root.querySelectorAll(".lb-clear-secret-btn").forEach(function (btn) {
       btn.addEventListener("click", function () {
         var key = btn.dataset.clearKey;
+        var kind = kindBySecretKey[key];
+        var providerSelect =
+          kind && providerKeyByKind[kind]
+            ? document.getElementById("setting-" + providerKeyByKind[kind])
+            : null;
+        var selectedProvider = providerSelect ? providerSelect.value : "";
         var section = btn.closest("[data-section]");
         var sectionKey = section ? section.dataset.section : "";
         var payload = {};
         payload[key] = clearToken;
+        var clearUrl =
+          selectedProvider
+            ? saveEndpoint + "?provider=" + encodeURIComponent(selectedProvider)
+            : saveEndpoint;
         setStatus(sectionKey, window._("settings.saving"), "");
-        fetch(saveEndpoint, {
+        fetch(clearUrl, {
           method: "PUT",
           headers: {
             "Content-Type": "application/json",
@@ -428,11 +571,28 @@
           },
           body: JSON.stringify(payload)
         }).then(function (res) {
-          if (res.ok) {
-            window.location.reload();
-          } else {
+          if (!res.ok) {
             setStatus(sectionKey, window._("settings.save_error"), "error");
+            return;
           }
+          if (!kind || !selectedProvider || selectedProvider === initialProviderByKind[kind]) {
+            window.location.reload();
+            return;
+          }
+          fetch(saveEndpoint)
+            .then(function (getRes) {
+              return getRes.ok ? getRes.json() : null;
+            })
+            .then(function (data) {
+              if (data && data.api_key_status_by_provider) {
+                apiKeyStatusByProvider = data.api_key_status_by_provider;
+              }
+              syncSecretRowForProvider(kind, selectedProvider);
+              setStatus(sectionKey, window._("settings.saved"), "ok");
+            })
+            .catch(function () {
+              window.location.reload();
+            });
         }).catch(function () {
           setStatus(sectionKey, window._("settings.save_error"), "error");
         });

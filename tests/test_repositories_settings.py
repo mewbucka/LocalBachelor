@@ -405,3 +405,27 @@ def test_reencrypt_rotates_and_orphans(seed):
     bob_repo = SettingsRepository(db, bob.id, actor=bob, secrets=new_box)
     assert bob_repo.get("chat_api_key") is None
     assert bob_repo.secret_state("chat_api_key") == "undecryptable"
+
+
+def test_reencrypt_rotates_per_provider_secret_rows(seed):
+    db = seed["session"]
+    alice = seed["alice"]
+    old_box = SecretsBox("old-per-provider-key")
+    new_box = SecretsBox("new-per-provider-key")
+    old_repo = SettingsRepository(db, alice.id, actor=alice, secrets=old_box)
+    assert old_repo.set_provider_secret(
+        "chat_api_key", "openrouter", "sk-or-rotate", sync_legacy=False
+    )
+    assert old_repo.set_provider_secret(
+        "embedding_api_key", "openai", "sk-emb-rotate", sync_legacy=False
+    )
+    db.commit()
+
+    report = reencrypt_secret_rows(db, new_box, old_box)
+    db.commit()
+    assert report.reencrypted == 2
+    assert report.orphaned == []
+
+    new_repo = SettingsRepository(db, alice.id, actor=alice, secrets=new_box)
+    assert new_repo.get_provider_secret("chat_api_key", "openrouter") == "sk-or-rotate"
+    assert new_repo.get_provider_secret("embedding_api_key", "openai") == "sk-emb-rotate"

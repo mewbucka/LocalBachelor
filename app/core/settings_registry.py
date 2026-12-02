@@ -51,11 +51,55 @@ SettingSection = Literal["chat", "embeddings", "search", "ingestion", "ui"]
 #: The placeholder a set secret's value is replaced with in every read surface.
 MASKED = "***"
 
+#: Visual masked sentinel pre-filled inside ``type="password"`` inputs on
+#: ``/settings`` when the selected provider has a saved API key (28 bullets).
+#: Never stored as a real key: treated identically to ``""`` / :data:`MASKED`
+#: (keep unchanged) if ever sent back in a PUT/POST payload.
+MASKED_SENTINEL = "\u2022" * 28
+
 #: The explicit clear action for a secret key in a PUT payload: this exact
 #: value deletes the stored key. An empty string or the mask (the value a
 #: GET returned) KEEPS the existing key — an empty field must never wipe it
 #: (task 2.2).
 CLEAR_TOKEN = "__clear__"
+
+#: Mapping of base secret key -> (provider enum key, valid provider IDs).
+PROVIDER_SECRET_SPECS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "chat_api_key": ("chat_provider", CHAT_PROVIDER_IDS),
+    "embedding_api_key": ("embedding_provider", EMBEDDING_PROVIDER_IDS),
+}
+
+
+def provider_secret_key(base_key: str, provider_id: str) -> str:
+    """Return the namespaced DB key for a provider-specific API key.
+
+    Example: ``provider_secret_key("chat_api_key", "openrouter")`` ->
+    ``"chat_api_key:openrouter"``.
+    """
+    spec = PROVIDER_SECRET_SPECS.get(base_key)
+    if spec is None:
+        raise ValueError(f"not a per-provider secret key: {base_key!r}")
+    _, valid_providers = spec
+    if provider_id not in valid_providers:
+        raise ValueError(f"unknown provider {provider_id!r} for {base_key!r}")
+    return f"{base_key}:{provider_id}"
+
+
+def is_secret_setting_key(key: str) -> bool:
+    """Return True if ``key`` is a registered secret or per-provider secret key."""
+    spec = SETTING_SPECS.get(key)
+    if spec is not None and spec.secret:
+        return True
+    for base_key in PROVIDER_SECRET_SPECS:
+        prefix = f"{base_key}:"
+        if key.startswith(prefix) and len(key) > len(prefix):
+            return True
+    return False
+
+
+def is_keep_secret_value(value: object) -> bool:
+    """Return True if a submitted secret value means 'keep existing key unchanged'."""
+    return isinstance(value, str) and value in ("", MASKED, MASKED_SENTINEL)
 
 #: The section order the settings page renders sections in.
 SECTION_ORDER: tuple[str, ...] = ("chat", "embeddings", "search", "ingestion", "ui")

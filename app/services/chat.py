@@ -55,7 +55,10 @@ from app.repositories.conversations import ConversationRepository, auto_title_fr
 from app.repositories.messages import MessageRepository, decode_json_field
 from app.repositories.notes import NoteRepository
 from app.repositories.projects import ProjectRepository
-from app.repositories.settings import SettingsRepository
+from app.repositories.settings import (
+    SettingsRepository,
+    resolve_effective_provider_secret,
+)
 from app.services.citations import (
     MarkerTarget,
     ValidatedCitation,
@@ -129,20 +132,21 @@ def resolve_user_chat_provider(
     admin_repo = SettingsRepository(session, None, actor=user, secrets=secrets)
     config: dict[str, object] = {}
 
+    secret_keys: list[str] = []
     for key in keys_in_section("chat"):
         spec = SETTING_SPECS[key]
         if spec.secret:
-            own_state = own_repo.secret_state(key)
-            if own_state == "stored":
-                config[key] = own_repo.get_secret(key) or ""
-            elif own_state == "undecryptable":
-                config[key] = ""
-            else:
-                config[key] = admin_repo.get_secret(key) or ""
+            secret_keys.append(key)
             continue
         own = own_repo.get(key) if spec.scope == "personal" else None
         val, _ = resolve_effective_value(spec, own, admin_repo.get(key))
         config[key] = val
+
+    chat_provider_id = str(config.get("chat_provider") or SETTING_SPECS["chat_provider"].default)
+    for key in secret_keys:
+        config[key] = resolve_effective_provider_secret(
+            key, chat_provider_id, own_repo, admin_repo
+        )
 
     return build_chat_provider(config, transport=transport)
 

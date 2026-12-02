@@ -30,11 +30,16 @@ import json
 from dataclasses import dataclass, field
 from typing import Literal
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.core.secrets import SecretsBox, SecretsBoxRequired, is_fernet_token
-from app.core.settings_registry import SETTING_SPECS
+from app.core.settings_registry import (
+    PROVIDER_SECRET_SPECS,
+    SETTING_SPECS,
+    is_secret_setting_key,
+    provider_secret_key,
+)
 from app.models import Setting, User
 from app.models.base import utc_now_iso
 from app.repositories.base import TenantScopedRepository
@@ -53,8 +58,7 @@ def _decode_value(key: str, raw: str, box: SecretsBox | None) -> object | None:
     or rotated) reads as ``None``; the undecryptable state itself is
     surfaced by :meth:`SettingsRepository.secret_state`.
     """
-    spec = SETTING_SPECS.get(key)
-    if spec is not None and spec.secret:
+    if is_secret_setting_key(key):
         try:
             parsed = json.loads(raw)
         except ValueError:
@@ -111,7 +115,10 @@ def reencrypt_secret_rows(
     """
     report = ReencryptReport()
     secret_keys = [key for key, spec in SETTING_SPECS.items() if spec.secret]
-    rows = session.scalars(select(Setting).where(Setting.key.in_(secret_keys))).all()
+    prefix_filters = [Setting.key.like(f"{base_key}:%") for base_key in PROVIDER_SECRET_SPECS]
+    rows = session.scalars(
+        select(Setting).where(or_(Setting.key.in_(secret_keys), *prefix_filters))
+    ).all()
     for row in rows:
         try:
             parsed = json.loads(row.value)
@@ -283,8 +290,7 @@ class SettingsRepository(TenantScopedRepository):
             actor = self._actor
             if actor is None or not actor.active or actor.role != "admin":
                 return False
-        spec = SETTING_SPECS.get(key)
-        if spec is not None and spec.secret:
+        if is_secret_setting_key(key):
             if not isinstance(value, str):
                 raise TypeError(f"secret setting {key!r} requires a string value")
             if self._secrets is None:
@@ -304,3 +310,208 @@ class SettingsRepository(TenantScopedRepository):
         row.updated_at = utc_now_iso()
         self.session.flush()
         return True
+
+    def _can_write(self) -> bool:
+        if self._owner_id is None:
+            actor = self._actor
+            return actor is not None and actor.active and actor.role == "admin"
+        return True
+
+    def _legacy_secret_owner(
+        self, base_key: str, fallback_provider: str | None = None
+    ) -> str:
+        provider_key, valid_providers = PROVIDER_SECRET_SPECS[base_key]
+        stored_provider = self.get(provider_key)
+        if isinstance(stored_provider, str) and stored_provider in valid_providers:
+            return stored_provider
+        if fallback_provider is not None and fallback_provider in valid_providers:
+            return fallback_provider
+        return str(SETTING_SPECS[provider_key].default)
+
+    def secret_state_for_provider(
+        self,
+        base_key: str,
+        provider_id: str,
+        *,
+        legacy_provider: str | None = None,
+    ) -> SecretState:
+        """At-rest secret state for ``provider_id`` with legacy single-row fallback."""
+        scoped_key = provider_secret_key(base_key, provider_id)
+        scoped_state = self.secret_state(scoped_key)
+        if scoped_state != "absent":
+            return scoped_state
+        if provider_id == self._legacy_secret_owner(base_key, legacy_provider):
+            return self.secret_state(base_key)
+        return "absent"
+
+    def get_provider_secret(
+        self,
+        base_key: str,
+        provider_id: str,
+        *,
+        legacy_provider: str | None = None,
+    ) -> str | None:
+        """Decrypted API key for ``provider_id``, falling back to legacy row if matching."""
+        scoped_key = provider_secret_key(base_key, provider_id)
+        scoped_state = self.secret_state(scoped_key)
+        if scoped_state == "stored":
+            return self.get_secret(scoped_key)
+        if scoped_state == "undecryptable":
+            return None
+        if provider_id == self._legacy_secret_owner(base_key, legacy_provider):
+            return self.get_secret(base_key)
+        return None
+
+    def migrate_legacy_secret(self, base_key: str, provider_id: str) -> bool:
+        """Copy an existing legacy ``base_key`` row into ``base_key:<provider_id>`` if absent."""
+        if not self._can_write():
+            return False
+        scoped_key = provider_secret_key(base_key, provider_id)
+        scoped_row = self.session.scalar(
+            self._scoped(select(Setting).where(Setting.key == scoped_key))
+        )
+        if scoped_row is not None:
+            return False
+        legacy_row = self.session.scalar(
+            self._scoped(select(Setting).where(Setting.key == base_key))
+        )
+        if legacy_row is None:
+            return False
+        self.session.add(
+            Setting(
+                owner_id=self._owner_id,
+                key=scoped_key,
+                value=legacy_row.value,
+                updated_at=utc_now_iso(),
+            )
+        )
+        self.session.flush()
+        return True
+
+    def sync_legacy_secret_for_provider(self, base_key: str, provider_id: str) -> None:
+        """Keep the legacy ``base_key`` row synced with the active ``provider_id`` row."""
+        if not self._can_write():
+            return
+        scoped_key = provider_secret_key(base_key, provider_id)
+        scoped_row = self.session.scalar(
+            self._scoped(select(Setting).where(Setting.key == scoped_key))
+        )
+        legacy_row = self.session.scalar(
+            self._scoped(select(Setting).where(Setting.key == base_key))
+        )
+        if scoped_row is not None:
+            if legacy_row is None:
+                legacy_row = Setting(owner_id=self._owner_id, key=base_key)
+                self.session.add(legacy_row)
+            legacy_row.value = scoped_row.value
+            legacy_row.updated_at = utc_now_iso()
+            self.session.flush()
+        elif legacy_row is not None:
+            self.session.delete(legacy_row)
+            self.session.flush()
+
+    def set_provider_secret(
+        self,
+        base_key: str,
+        provider_id: str,
+        value: str,
+        *,
+        sync_legacy: bool = True,
+    ) -> bool:
+        """Encrypt and persist a provider-specific API key (optionally syncing legacy row)."""
+        scoped_key = provider_secret_key(base_key, provider_id)
+        if not self.set(scoped_key, value):
+            return False
+        if sync_legacy:
+            self.sync_legacy_secret_for_provider(base_key, provider_id)
+        return True
+
+    def delete_provider_secret(
+        self,
+        base_key: str,
+        provider_id: str,
+        *,
+        clear_legacy: bool = True,
+    ) -> bool:
+        """Delete the stored API key for ``provider_id`` (optionally clearing legacy row)."""
+        if not self._can_write():
+            return False
+        scoped_key = provider_secret_key(base_key, provider_id)
+        deleted = self.delete(scoped_key)
+        if clear_legacy:
+            deleted = self.delete(base_key) or deleted
+        return deleted
+
+
+def resolve_effective_provider_id(
+    base_secret_key: str,
+    own_repo: SettingsRepository | None,
+    admin_repo: SettingsRepository,
+) -> str:
+    """Resolve the effective provider ID (own -> admin_default -> code_default)."""
+    provider_key, valid_providers = PROVIDER_SECRET_SPECS[base_secret_key]
+    if own_repo is not None:
+        own_val = own_repo.get(provider_key)
+        if isinstance(own_val, str) and own_val in valid_providers:
+            return own_val
+    admin_val = admin_repo.get(provider_key)
+    if isinstance(admin_val, str) and admin_val in valid_providers:
+        return admin_val
+    return str(SETTING_SPECS[provider_key].default)
+
+
+def resolve_effective_provider_secret_state(
+    base_secret_key: str,
+    provider_id: str,
+    own_repo: SettingsRepository | None,
+    admin_repo: SettingsRepository,
+) -> tuple[SecretState, str]:
+    """Resolve ``(state, source)`` for ``provider_id`` across own -> admin_default."""
+    provider_key, _ = PROVIDER_SECRET_SPECS[base_secret_key]
+    code_default = str(SETTING_SPECS[provider_key].default)
+    admin_legacy_owner = admin_repo._legacy_secret_owner(base_secret_key, code_default)
+    if own_repo is not None:
+        own_legacy_owner = own_repo._legacy_secret_owner(base_secret_key, admin_legacy_owner)
+        own_state = own_repo.secret_state_for_provider(
+            base_secret_key, provider_id, legacy_provider=own_legacy_owner
+        )
+        if own_state != "absent":
+            return own_state, "own"
+    admin_state = admin_repo.secret_state_for_provider(
+        base_secret_key, provider_id, legacy_provider=admin_legacy_owner
+    )
+    if admin_state != "absent":
+        return admin_state, "admin_default"
+    return "absent", "code_default"
+
+
+def resolve_effective_provider_secret(
+    base_secret_key: str,
+    provider_id: str,
+    own_repo: SettingsRepository | None,
+    admin_repo: SettingsRepository,
+) -> str:
+    """Resolve the decrypted effective API key for ``provider_id`` (never echoed)."""
+    provider_key, _ = PROVIDER_SECRET_SPECS[base_secret_key]
+    code_default = str(SETTING_SPECS[provider_key].default)
+    admin_legacy_owner = admin_repo._legacy_secret_owner(base_secret_key, code_default)
+    if own_repo is not None:
+        own_legacy_owner = own_repo._legacy_secret_owner(base_secret_key, admin_legacy_owner)
+        own_state = own_repo.secret_state_for_provider(
+            base_secret_key, provider_id, legacy_provider=own_legacy_owner
+        )
+        if own_state == "stored":
+            return (
+                own_repo.get_provider_secret(
+                    base_secret_key, provider_id, legacy_provider=own_legacy_owner
+                )
+                or ""
+            )
+        if own_state == "undecryptable":
+            return ""
+    return (
+        admin_repo.get_provider_secret(
+            base_secret_key, provider_id, legacy_provider=admin_legacy_owner
+        )
+        or ""
+    )
