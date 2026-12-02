@@ -232,11 +232,33 @@ def test_streaming_perf_smart_scroll_mode_persistence_live_context_and_cache_bus
         # Active mode toggle renders both is-active and aria-pressed.
         assert 'lb-mode-btn is-active"' in html
 
-        # Inspect chat.js contracts: O(1) appendData, 120ms render throttle,
+        # Unified Ink composer structure: pending attachments at top, borderless
+        # auto-growing textarea, and single aligned bottom toolbar.
+        assert 'class="lb-chat-composer lb-composer"' in html
+        assert 'class="lb-composer-input-wrap"' in html
+        assert 'class="lb-composer-toolbar"' in html
+        assert 'class="lb-composer-toolbar-left"' in html
+        assert 'class="lb-composer-toolbar-right"' in html
+        assert 'rows="1"' in html
+        assert html.index('id="lb-pending-attachments"') < html.index('id="lb-chat-input"')
+        assert html.index('id="lb-chat-input"') < html.index('class="lb-composer-toolbar"')
+
+        # Inspect chat.js contracts: O(1) appendData for reasoning, adaptive rAF
+        # smooth-reveal streaming (replacing 120ms full-card re-renders), frozen
+        # committed Markdown blocks, numeric source chip sort, auto-resizing composer,
         # smart auto-scroll (56px, rAF), persistent lb_chat_mode, and live token estimator.
         js = client.get("/static/chat.js").text
         assert "appendData(" in js
-        assert "MARKDOWN_RENDER_INTERVAL_MS = 120" in js
+        assert "MARKDOWN_RENDER_INTERVAL_MS" not in js
+        assert "findCommittedMarkdownEnd" in js
+        assert "computeAdaptiveDrainChars" in js
+        assert "stepStreamReveal" in js
+        assert "flushFinalMarkdown" in js
+        assert "lb-stream-fade" in js
+        assert "lb-stream-active" in js
+        assert "compareCitationMarkers" in js
+        assert "autoResizeComposerInput" in js
+        assert "COMPOSER_MAX_HEIGHT_PX = 180" in js
         assert "CONTEXT_UPDATE_INTERVAL_MS = 150" in js
         assert "AUTO_SCROLL_THRESHOLD_PX = 56" in js
         assert "isAutoScrollPinned" in js

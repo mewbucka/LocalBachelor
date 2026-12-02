@@ -2554,6 +2554,27 @@ a.lb-toggle-btn:hover {
   animation: lb-msg-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
+@keyframes lb-stream-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.lb-stream-fade {
+  animation: lb-stream-fade 160ms ease-out both;
+}
+
+.lb-stream-active {
+  display: block;
+}
+
+.lb-stream-active:empty {
+  display: none;
+}
+
 .lb-chat-msg,
 .lb-msg {
   border: 1px solid var(--line);
@@ -2837,35 +2858,39 @@ a.lb-toggle-btn:hover {
   color: var(--nav-active-ink);
 }
 
-/* -- chat composer (pinned bottom, centered max-width 780px) --------------- */
+/* -- chat composer (unified Ink card, pinned bottom, max-width 780px) ------ */
 
 .lb-chat-composer-wrap {
   flex-shrink: 0;
-  padding: 0.75rem 1.5rem 1rem;
+  padding: 0.7rem 1.5rem 0.95rem;
   border-top: 1px solid var(--line);
   background: var(--page);
 }
 
-.lb-chat-composer {
+.lb-chat-composer,
+.lb-composer {
   width: 100%;
   max-width: 780px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 0.55rem;
-  padding: 0.72rem 0.85rem;
+  gap: 0.45rem;
+  padding: 0.6rem 0.75rem 0.55rem;
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface);
   box-shadow: var(--shadow-soft);
-  transition: border-color 140ms ease, background-color 180ms ease;
+  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 180ms ease;
 }
 
-.lb-chat-composer:focus-within {
-  border-color: var(--line-strong);
+.lb-chat-composer:focus-within,
+.lb-composer:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--focus);
 }
 
-.lb-chat-composer.is-drag-over {
+.lb-chat-composer.is-drag-over,
+.lb-composer.is-drag-over {
   border-style: dashed;
   border-color: var(--accent);
   background: var(--accent-soft);
@@ -2876,6 +2901,7 @@ a.lb-toggle-btn:hover {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.35rem;
+  padding-bottom: 0.2rem;
 }
 
 .lb-pending-attachments[hidden] {
@@ -2948,10 +2974,88 @@ a.lb-toggle-btn:hover {
   display: none;
 }
 
+.lb-composer-input-wrap {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+}
+
+.lb-chat-textarea {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  resize: none;
+  min-height: 2.2rem;
+  max-height: 180px;
+  overflow-y: auto;
+  font: inherit;
+  font-size: 0.92rem;
+  line-height: 1.48;
+  padding: 0.25rem 0.2rem;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  box-shadow: none;
+}
+
+.lb-chat-textarea::placeholder {
+  color: var(--subtle);
+}
+
+.lb-chat-textarea:focus,
+.lb-chat-textarea:focus-visible {
+  outline: none;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.lb-chat-textarea:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.lb-composer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.55rem;
+  padding-top: 0.45rem;
+  border-top: 1px solid var(--line);
+}
+
+.lb-composer-toolbar-left,
+.lb-composer-toolbar-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.38rem;
+  min-width: 0;
+}
+
+.lb-composer-toolbar-right {
+  margin-left: auto;
+  flex-wrap: nowrap;
+}
+
+.lb-composer-status {
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lb-composer-status:empty {
+  display: none;
+}
+
 .lb-chat-attach-btn {
-  padding: 0.52rem 0.62rem;
+  width: 32px;
+  height: 32px;
+  padding: 0;
   flex-shrink: 0;
-  align-self: flex-end;
+  border-radius: var(--radius-sm);
 }
 
 .lb-chat-attach-btn:disabled {
@@ -2991,19 +3095,23 @@ a.lb-toggle-btn:hover {
     padding-left: 0.9rem;
     padding-right: 0.9rem;
   }
-}
 
-.lb-chat-controls {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.55rem 0.85rem;
+  .lb-composer-toolbar-right {
+    flex-wrap: wrap;
+  }
 }
 
 .lb-mode-switch {
   display: inline-flex;
   align-items: center;
-  gap: 0.25rem;
+  gap: 0.22rem;
+}
+
+.lb-mode-btn {
+  height: 32px;
+  padding: 0 0.6rem;
+  font-size: 0.78rem;
+  line-height: 1;
 }
 
 .lb-mode-btn.is-active,
@@ -3014,32 +3122,13 @@ a.lb-toggle-btn:hover {
   font-weight: 600;
 }
 
-.lb-chat-input-row {
-  display: flex;
-  align-items: flex-end;
-  gap: 0.55rem;
-}
-
-.lb-chat-textarea {
-  flex: 1;
-  min-width: 0;
-  resize: vertical;
-  min-height: 2.8rem;
-  max-height: 12rem;
-  font: inherit;
-  font-size: 0.9rem;
-  line-height: 1.45;
-  padding: 0.5rem 0.7rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--control);
-  color: var(--ink);
-}
-
 .lb-chat-send-btn,
 .lb-chat-stop-btn {
-  padding: 0.55rem 1rem;
-  font-size: 0.85rem;
+  height: 32px;
+  padding: 0 0.9rem;
+  font-size: 0.8125rem;
+  line-height: 1;
+  flex-shrink: 0;
 }
 
 .lb-chat-send-btn[hidden],
@@ -3083,14 +3172,36 @@ a.lb-toggle-btn:hover {
 .lb-notes-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
-  font-size: 0.8rem;
+  gap: 0.34rem;
+  height: 32px;
+  padding: 0 0.58rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-size: 0.78rem;
+  font-weight: 500;
+  line-height: 1;
   color: var(--muted);
   cursor: pointer;
   user-select: none;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.lb-notes-toggle:hover {
+  background: var(--surface-2);
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.lb-notes-toggle:has(input:checked) {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--nav-active-ink);
 }
 
 .lb-notes-toggle input[type="checkbox"] {
+  margin: 0;
   accent-color: var(--accent);
   cursor: pointer;
 }
@@ -3551,7 +3662,8 @@ a.lb-toggle-btn:hover {
 .lb-reasoning-control {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
+  gap: 0.32rem;
+  height: 32px;
   font-size: 0.78rem;
   color: var(--muted);
 }
@@ -3567,9 +3679,11 @@ a.lb-toggle-btn:hover {
 }
 
 .lb-reasoning-effort-select {
+  height: 32px;
   font: inherit;
   font-size: 0.78rem;
-  padding: 0.24rem 0.5rem;
+  line-height: 1;
+  padding: 0 0.48rem;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--control);
@@ -3585,7 +3699,6 @@ a.lb-toggle-btn:hover {
 
 .lb-context-meter-wrap {
   position: relative;
-  margin-left: auto;
   display: inline-flex;
   align-items: center;
 }
@@ -3594,13 +3707,15 @@ a.lb-toggle-btn:hover {
   display: inline-flex;
   align-items: center;
   gap: 0.32rem;
-  padding: 0.24rem 0.55rem 0.24rem 0.4rem;
+  height: 32px;
+  padding: 0 0.56rem 0 0.42rem;
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--control);
   color: var(--muted);
   font: inherit;
   font-size: 0.76rem;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
   transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;

@@ -12,9 +12,11 @@
 
   var CHAT_MODE_STORAGE_KEY = "lb_chat_mode";
   var AUTO_SCROLL_THRESHOLD_PX = 56;
-  var MARKDOWN_RENDER_INTERVAL_MS = 120;
   var CONTEXT_UPDATE_INTERVAL_MS = 150;
   var FALLBACK_SYSTEM_TOKENS = 180;
+  var COMPOSER_MAX_HEIGHT_PX = 180;
+  var STREAM_MAX_FADE_SPANS = 48;
+  var STREAM_COLLAPSE_SPAN_BATCH = 24;
 
   function prefersReducedMotion() {
     return Boolean(
@@ -561,6 +563,109 @@
     flushPara();
     closeList();
     return html.join("");
+  }
+
+  function compareCitationMarkers(a, b) {
+    var sa = String(a || "");
+    var sb = String(b || "");
+    var pa = sa.charAt(0);
+    var pb = sb.charAt(0);
+    var ra = pa === "S" ? 0 : pa === "W" ? 1 : 2;
+    var rb = pb === "S" ? 0 : pb === "W" ? 1 : 2;
+    if (ra !== rb) return ra - rb;
+    var na = parseInt(sa.slice(1), 10);
+    var nb = parseInt(sb.slice(1), 10);
+    if (!Number.isNaN(na) && !Number.isNaN(nb) && na !== nb) {
+      return na - nb;
+    }
+    return sa < sb ? -1 : sa > sb ? 1 : 0;
+  }
+
+  // O(tail) scanner: finds the furthest complete Markdown block boundary
+  // (blank line outside code fences, or closed fenced code block) so completed
+  // blocks can be frozen as DOM nodes and never re-rendered during streaming.
+  function findCommittedMarkdownEnd(text, startIdx) {
+    var pos = startIdx;
+    var n = text.length;
+    var inCode = false;
+    var hasContent = false;
+    var lastBoundary = startIdx;
+
+    while (pos < n) {
+      var nl = text.indexOf("\n", pos);
+      if (nl === -1) break;
+      var line = text.slice(pos, nl);
+      var trimmed = line.trim();
+
+      if (trimmed.indexOf("```") === 0) {
+        if (inCode) {
+          inCode = false;
+          hasContent = false;
+          lastBoundary = nl + 1;
+        } else {
+          if (hasContent) {
+            lastBoundary = pos;
+          }
+          inCode = true;
+          hasContent = true;
+        }
+        pos = nl + 1;
+        continue;
+      }
+
+      if (inCode) {
+        pos = nl + 1;
+        continue;
+      }
+
+      if (!trimmed) {
+        if (hasContent) {
+          lastBoundary = nl + 1;
+          hasContent = false;
+        }
+        pos = nl + 1;
+        continue;
+      }
+
+      hasContent = true;
+      pos = nl + 1;
+    }
+
+    return lastBoundary;
+  }
+
+  function hasMarkdownSyntaxChar(str) {
+    for (var i = 0; i < str.length; i++) {
+      var c = str.charAt(i);
+      if (
+        c === "\n" ||
+        c === "*" ||
+        c === "_" ||
+        c === "`" ||
+        c === "[" ||
+        c === "]" ||
+        c === "(" ||
+        c === ")" ||
+        c === "<" ||
+        c === ">" ||
+        c === "#" ||
+        c === "|"
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Adaptive per-frame character drain so 60–100 t/s streams stay smooth
+  // without lagging behind or flashing large blocks.
+  function computeAdaptiveDrainChars(backlogLen, dtMs) {
+    if (backlogLen <= 0) return 0;
+    if (prefersReducedMotion() || backlogLen > 2000) return backlogLen;
+    var scale = Math.min(3, Math.max(0.5, (dtMs || 16.67) / 16.67));
+    var rate = backlogLen > 160 ? 0.45 : backlogLen > 24 ? 0.32 : 0.28;
+    var base = Math.max(2, Math.ceil(backlogLen * rate * scale));
+    return Math.min(backlogLen, base);
   }
 
   function modeLabel(mode) {
@@ -1260,7 +1365,7 @@
         chip.dataset.sourceTitle = src.source_title || "";
         var markersList =
           Array.isArray(src.markers) && src.markers.length
-            ? src.markers
+            ? src.markers.slice().sort(compareCitationMarkers)
             : src.marker
             ? [src.marker]
             : [];
@@ -1847,9 +1952,15 @@
       var reasoningFinished = false;
       var reasoningStarted = false;
       var hasInlineThink = false;
-      var markdownTimer = null;
-      var lastMarkdownRenderTs = 0;
-      var markdownDirty = false;
+      var pendingRevealBuffer = "";
+      var revealedRawContent = "";
+      var committedAnswerOffset = 0;
+      var committedAnswerPrefix = "";
+      var lastActiveMarkdown = "";
+      var activeBlockEl = null;
+      var streamRafId = null;
+      var lastRevealTs = 0;
+      var finalFlushed = false;
       var timerHandle = window.setInterval(function () {
         if (streamToken !== streamGenerationToken) return;
         var elapsed = Date.now() - startedAt;
@@ -1867,17 +1978,202 @@
         }
       }, 200);
 
-      function cancelMarkdownTimer() {
-        if (markdownTimer !== null) {
-          window.clearTimeout(markdownTimer);
-          markdownTimer = null;
+      function cancelStreamReveal() {
+        if (streamRafId !== null) {
+          if (typeof window.cancelAnimationFrame === "function") {
+            window.cancelAnimationFrame(streamRafId);
+          } else {
+            window.clearTimeout(streamRafId);
+          }
+          streamRafId = null;
         }
       }
 
-      function flushMarkdownRender(isFinal, citationsList) {
-        cancelMarkdownTimer();
-        markdownDirty = false;
-        lastMarkdownRenderTs = Date.now();
+      function ensureActiveBlockEl() {
+        if (!activeBlockEl) {
+          activeBlockEl = document.createElement("div");
+          activeBlockEl.className = "lb-stream-active";
+          assistantNodes.body.appendChild(activeBlockEl);
+        }
+        return activeBlockEl;
+      }
+
+      function collapseOldFadeSpans(container) {
+        if (!container) return;
+        var spans = container.querySelectorAll(":scope > .lb-stream-fade");
+        if (spans.length <= STREAM_MAX_FADE_SPANS) return;
+        var count = Math.min(STREAM_COLLAPSE_SPAN_BATCH, spans.length);
+        var merged = "";
+        var first = spans[0];
+        for (var k = 0; k < count; k++) {
+          merged += spans[k].textContent || "";
+          if (k > 0) {
+            spans[k].remove();
+          }
+        }
+        if (first.previousSibling && first.previousSibling.nodeType === 3) {
+          first.previousSibling.appendData(merged);
+          first.remove();
+        } else {
+          first.replaceWith(document.createTextNode(merged));
+        }
+      }
+
+      function findAppendableLeaf(container) {
+        if (!container) return null;
+        var last = container.lastElementChild;
+        if (!last) return null;
+        var tag = last.tagName;
+        if (tag === "P" || tag === "BLOCKQUOTE" || tag === "H3" || tag === "H4" || tag === "H5" || tag === "H6") {
+          return last;
+        }
+        if ((tag === "UL" || tag === "OL") && last.lastElementChild && last.lastElementChild.tagName === "LI") {
+          return last.lastElementChild;
+        }
+        return null;
+      }
+
+      function renderStreamingAnswer(rawAnswerText, addedDelta) {
+        var answerText = String(rawAnswerText || "").replace(/\r\n/g, "\n");
+        if (!answerText) {
+          if (activeBlockEl) {
+            activeBlockEl.textContent = "";
+          }
+          lastActiveMarkdown = "";
+          return;
+        }
+
+        if (
+          committedAnswerOffset > 0 &&
+          answerText.slice(0, committedAnswerOffset) !== committedAnswerPrefix
+        ) {
+          assistantNodes.body.textContent = "";
+          committedAnswerOffset = 0;
+          committedAnswerPrefix = "";
+          activeBlockEl = null;
+          lastActiveMarkdown = "";
+        }
+
+        var activeEl = ensureActiveBlockEl();
+        var nextCommitEnd = findCommittedMarkdownEnd(answerText, committedAnswerOffset);
+        if (nextCommitEnd > committedAnswerOffset) {
+          var committedSlice = answerText.slice(committedAnswerOffset, nextCommitEnd);
+          var tmp = document.createElement("div");
+          tmp.innerHTML = renderMarkdown(committedSlice, [], true);
+          var animateCommitted = !lastActiveMarkdown;
+          while (tmp.firstChild) {
+            var node = tmp.firstChild;
+            if (animateCommitted && node.nodeType === 1) {
+              node.classList.add("lb-stream-fade");
+            }
+            assistantNodes.body.insertBefore(node, activeEl);
+          }
+          committedAnswerOffset = nextCommitEnd;
+          committedAnswerPrefix = answerText.slice(0, nextCommitEnd);
+          activeEl.textContent = "";
+          lastActiveMarkdown = "";
+        }
+
+        var trailing = answerText.slice(committedAnswerOffset);
+        if (!trailing) {
+          activeEl.textContent = "";
+          lastActiveMarkdown = "";
+          return;
+        }
+
+        if (
+          lastActiveMarkdown &&
+          addedDelta &&
+          trailing === lastActiveMarkdown + addedDelta &&
+          trailing.indexOf("```") === -1 &&
+          !hasMarkdownSyntaxChar(addedDelta)
+        ) {
+          var leaf = findAppendableLeaf(activeEl);
+          if (leaf) {
+            var fadeSpan = document.createElement("span");
+            fadeSpan.className = "lb-stream-fade";
+            fadeSpan.textContent = addedDelta;
+            leaf.appendChild(fadeSpan);
+            collapseOldFadeSpans(leaf);
+            lastActiveMarkdown = trailing;
+            return;
+          }
+        }
+
+        var prevChildCount = activeEl.children.length;
+        activeEl.innerHTML = renderMarkdown(trailing, [], true);
+        if (
+          activeEl.lastElementChild &&
+          (prevChildCount === 0 || activeEl.children.length > prevChildCount)
+        ) {
+          activeEl.lastElementChild.classList.add("lb-stream-fade");
+        }
+        lastActiveMarkdown = trailing;
+      }
+
+      function stepStreamReveal(nowTs) {
+        streamRafId = null;
+        if (streamToken !== streamGenerationToken) return;
+        if (!pendingRevealBuffer) return;
+
+        var ts = typeof nowTs === "number" ? nowTs : Date.now();
+        var dt = lastRevealTs ? Math.max(8, Math.min(64, ts - lastRevealTs)) : 16.67;
+        lastRevealTs = ts;
+
+        var take = computeAdaptiveDrainChars(pendingRevealBuffer.length, dt);
+        if (take < pendingRevealBuffer.length) {
+          var code = pendingRevealBuffer.charCodeAt(take - 1);
+          if (code >= 0xd800 && code <= 0xdbff) {
+            take += 1;
+          }
+        }
+        var slice = pendingRevealBuffer.slice(0, take);
+        pendingRevealBuffer = pendingRevealBuffer.slice(take);
+        revealedRawContent += slice;
+
+        var answerText = revealedRawContent;
+        var addedForAnswer = slice;
+        if (hasInlineThink) {
+          var parsed = extractThinkTags(revealedRawContent);
+          if (parsed.reasoning && assistantNodes.reasoningNodes) {
+            revealReasoningSelector();
+            var merged = assistantState.reasoning
+              ? assistantState.reasoning + "\n" + parsed.reasoning
+              : parsed.reasoning;
+            assistantNodes.reasoningNodes.el.hidden = false;
+            assistantNodes.reasoningNodes.setReasoningText(merged);
+          }
+          answerText = parsed.answer;
+          addedForAnswer = "";
+        }
+
+        renderStreamingAnswer(answerText, addedForAnswer);
+        scheduleAutoScroll();
+
+        if (pendingRevealBuffer.length > 0) {
+          scheduleStreamReveal();
+        }
+      }
+
+      function scheduleStreamReveal() {
+        if (streamRafId !== null || !pendingRevealBuffer) return;
+        var raf =
+          typeof window.requestAnimationFrame === "function"
+            ? window.requestAnimationFrame
+            : function (cb) { return window.setTimeout(cb, 16); };
+        streamRafId = raf(stepStreamReveal);
+      }
+
+      function flushFinalMarkdown(citationsList) {
+        cancelStreamReveal();
+        pendingRevealBuffer = "";
+        revealedRawContent = assistantState.content;
+        committedAnswerOffset = 0;
+        committedAnswerPrefix = "";
+        lastActiveMarkdown = "";
+        activeBlockEl = null;
+        finalFlushed = true;
+
         var answerText = assistantState.content;
         if (hasInlineThink) {
           var parsed = extractThinkTags(assistantState.content);
@@ -1888,12 +2184,10 @@
               : parsed.reasoning;
             assistantNodes.reasoningNodes.el.hidden = false;
             assistantNodes.reasoningNodes.setReasoningText(merged);
-            if (isFinal) {
-              assistantNodes.reasoningNodes.el.classList.remove("is-thinking");
-              assistantNodes.reasoningNodes.labelEl.textContent = window._("chat.reasoning.title");
-              if (!assistantNodes.reasoningNodes.wasUserToggled()) {
-                assistantNodes.reasoningNodes.setOpen(false);
-              }
+            assistantNodes.reasoningNodes.el.classList.remove("is-thinking");
+            assistantNodes.reasoningNodes.labelEl.textContent = window._("chat.reasoning.title");
+            if (!assistantNodes.reasoningNodes.wasUserToggled()) {
+              assistantNodes.reasoningNodes.setOpen(false);
             }
           }
           answerText = parsed.answer;
@@ -1901,28 +2195,10 @@
         assistantNodes.body.innerHTML = renderMarkdown(
           answerText,
           citationsList || [],
-          !isFinal
+          false
         );
-        if (isFinal) {
-          bindCitationClicks(assistantNodes.body);
-        }
+        bindCitationClicks(assistantNodes.body);
         scheduleAutoScroll();
-      }
-
-      function scheduleMarkdownRender() {
-        markdownDirty = true;
-        var now = Date.now();
-        var elapsed = now - lastMarkdownRenderTs;
-        if (elapsed >= MARKDOWN_RENDER_INTERVAL_MS) {
-          flushMarkdownRender(false, null);
-        } else if (markdownTimer === null) {
-          markdownTimer = window.setTimeout(function () {
-            markdownTimer = null;
-            if (streamToken === streamGenerationToken && markdownDirty) {
-              flushMarkdownRender(false, null);
-            }
-          }, MARKDOWN_RENDER_INTERVAL_MS - elapsed);
-        }
       }
 
       function stopThinkingPhase(finalizing) {
@@ -2019,6 +2295,8 @@
               var tDelta = evData.delta || "";
               stopThinkingPhase(false);
               assistantState.content += tDelta;
+              pendingRevealBuffer += tDelta.replace(/\r\n/g, "\n");
+              finalFlushed = false;
               if (!hasInlineThink && tDelta.indexOf("<") !== -1) {
                 if (assistantState.content.toLowerCase().indexOf("<think>") !== -1) {
                   hasInlineThink = true;
@@ -2026,7 +2304,7 @@
               }
               streamingTokensFloat += estimateTokensFloat(tDelta);
               scheduleContextUsageUpdate();
-              scheduleMarkdownRender();
+              scheduleStreamReveal();
             } else if (evName === "citations") {
               stopThinkingPhase(true);
               assistantState.id = evData.message_id || null;
@@ -2035,7 +2313,7 @@
               assistantNodes.el.dataset.messageId = assistantState.id
                 ? String(assistantState.id)
                 : "";
-              flushMarkdownRender(true, assistantState.citations);
+              flushFinalMarkdown(assistantState.citations);
               renderUsedSources(assistantNodes.footer, assistantState.sources);
               assistantNodes.warnBadge.hidden = !Boolean(evData.has_invalid);
               attachSaveAnswerButton(assistantNodes.actionsWrap, assistantState);
@@ -2044,8 +2322,8 @@
               cancelContextThrottle();
               streamingTokensFloat = 0;
               sendingAttachmentsTokens = 0;
-              if (markdownDirty) {
-                flushMarkdownRender(true, assistantState.citations);
+              if (!finalFlushed || pendingRevealBuffer.length > 0) {
+                flushFinalMarkdown(assistantState.citations);
               }
               if (evData.idle && isReconnect) {
                 assistantNodes.el.remove();
@@ -2088,11 +2366,15 @@
               scheduleAutoScroll();
             } else if (evName === "error") {
               stopThinkingPhase(true);
-              cancelMarkdownTimer();
+              cancelStreamReveal();
               cancelContextThrottle();
               streamingTokensFloat = 0;
               sendingAttachmentsTokens = 0;
-              assistantNodes.el.remove();
+              if (assistantState.content) {
+                flushFinalMarkdown(assistantState.citations);
+              } else {
+                assistantNodes.el.remove();
+              }
               if (targetConvId) {
                 setConversationGenerating(targetConvId, false);
               }
@@ -2108,16 +2390,20 @@
         }
         if (streamToken === streamGenerationToken) {
           stopThinkingPhase(true);
-          cancelMarkdownTimer();
+          cancelStreamReveal();
           cancelContextThrottle();
           streamingTokensFloat = 0;
           sendingAttachmentsTokens = 0;
-          assistantNodes.el.remove();
+          if (assistantState.content) {
+            flushFinalMarkdown(assistantState.citations);
+          } else {
+            assistantNodes.el.remove();
+          }
           renderEffectiveContextUsage();
           setStatus(window._("chat.error.provider_failed"), "error");
         }
       } finally {
-        cancelMarkdownTimer();
+        cancelStreamReveal();
         if (timerHandle) {
           window.clearInterval(timerHandle);
           timerHandle = null;
@@ -2468,8 +2754,21 @@
       });
     }
 
+    function autoResizeComposerInput() {
+      if (!inputEl) return;
+      inputEl.style.height = "auto";
+      if (!inputEl.value) {
+        inputEl.style.height = "";
+        return;
+      }
+      var nextHeight = Math.min(inputEl.scrollHeight, COMPOSER_MAX_HEIGHT_PX);
+      inputEl.style.height = nextHeight + "px";
+    }
+
     if (formEl && inputEl) {
+      autoResizeComposerInput();
       inputEl.addEventListener("input", function () {
+        autoResizeComposerInput();
         draftTokensEstimate = estimateTokensClient(inputEl.value);
         renderEffectiveContextUsage();
       });
@@ -2479,6 +2778,7 @@
         var val = inputEl.value;
         if (!val.trim()) return;
         inputEl.value = "";
+        autoResizeComposerInput();
         draftTokensEstimate = 0;
         sendChatMessage(val);
       });
@@ -2489,6 +2789,7 @@
           var val = inputEl.value;
           if (!val.trim()) return;
           inputEl.value = "";
+          autoResizeComposerInput();
           draftTokensEstimate = 0;
           sendChatMessage(val);
         }

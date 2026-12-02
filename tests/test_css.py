@@ -259,3 +259,38 @@ def test_long_card_layout_and_scroll_button_css():
     assert enter_kf is not None
     assert "transform: none;" in enter_kf.group(1)
     assert "will-change" not in msg_rules
+
+
+def test_stream_fade_and_unified_composer_css():
+    css = _css()
+    assert "@keyframes lb-stream-fade" in css
+    assert ".lb-stream-fade" in css
+    assert "160ms ease-out" in css
+    assert ".lb-stream-active" in css
+
+    assert ".lb-composer" in css
+    textarea_match = re.search(r"\.lb-chat-textarea\s*\{([^}]*)\}", css)
+    assert textarea_match is not None
+    ta_rules = textarea_match.group(1)
+    assert "resize: none;" in ta_rules
+    assert "max-height: 180px;" in ta_rules
+    assert "border: none;" in ta_rules
+
+    toolbar_match = re.search(r"\.lb-composer-toolbar\s*\{([^}]*)\}", css)
+    assert toolbar_match is not None
+    tb_rules = toolbar_match.group(1)
+    assert "align-items: center;" in tb_rules
+    assert "flex-wrap: wrap;" in tb_rules
+
+    # Consistent compact control height across bottom toolbar controls.
+    for selector in (
+        r"\.lb-chat-attach-btn",
+        r"\.lb-mode-btn",
+        r"\.lb-notes-toggle",
+        r"\.lb-reasoning-effort-select",
+        r"\.lb-context-pill",
+        r"\.lb-chat-send-btn,\s*\.lb-chat-stop-btn",
+    ):
+        match = re.search(selector + r"\s*\{([^}]*)\}", css)
+        assert match is not None, f"missing CSS block for {selector}"
+        assert "height: 32px;" in match.group(1), f"{selector} missing compact 32px height"

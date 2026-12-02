@@ -205,15 +205,25 @@ def citation_summary(citations: Sequence[ValidatedCitation]) -> dict[str, Any]:
     }
 
 
+def _marker_sort_key(marker: str) -> tuple[int, int, str]:
+    """Sort citation markers by kind (``S`` before ``W``) and numeric index."""
+    if len(marker) >= 2 and marker[0] in ("S", "W") and marker[1:].isdigit():
+        kind_rank = 0 if marker[0] == "S" else 1
+        return (kind_rank, int(marker[1:]), marker)
+    return (2, 0, marker)
+
+
 def summarize_used_sources(
     citations: Sequence[ValidatedCitation],
 ) -> list[dict[str, Any]]:
-    """Return unique valid cited sources with all unique markers per source (for UI chips)."""
+    """Return unique valid cited sources with numerically sorted markers per source."""
     by_source: dict[int, dict[str, Any]] = {}
+    marker_chunks: dict[tuple[int, str], int | None] = {}
     used: list[dict[str, Any]] = []
     for cit in citations:
         if cit.status != "valid" or cit.source_id is None:
             continue
+        marker_chunks.setdefault((cit.source_id, cit.marker), cit.chunk_id)
         entry = by_source.get(cit.source_id)
         if entry is None:
             entry = {
@@ -229,14 +239,23 @@ def summarize_used_sources(
             markers = entry["markers"]
             if cit.marker not in markers:
                 markers.append(cit.marker)
+    for entry in used:
+        markers = entry["markers"]
+        markers.sort(key=_marker_sort_key)
+        if markers:
+            entry["marker"] = markers[0]
+            first_chunk = marker_chunks.get((entry["source_id"], markers[0]))
+            if first_chunk is not None:
+                entry["chunk_id"] = first_chunk
     return used
 
 
 def summarize_used_sources_from_dicts(
     citations: Sequence[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Group serialized citation dicts by ``source_id`` preserving all unique valid markers."""
+    """Group serialized citation dicts by ``source_id`` with numerically sorted valid markers."""
     by_source: dict[int, dict[str, Any]] = {}
+    marker_chunks: dict[tuple[int, str], Any] = {}
     used: list[dict[str, Any]] = []
     for item in citations:
         if not isinstance(item, Mapping) or item.get("status") != "valid":
@@ -246,6 +265,8 @@ def summarize_used_sources_from_dicts(
             continue
         marker = item.get("marker")
         marker_str = marker if isinstance(marker, str) and marker else None
+        if marker_str:
+            marker_chunks.setdefault((sid, marker_str), item.get("chunk_id"))
         entry = by_source.get(sid)
         if entry is None:
             entry = {
@@ -259,4 +280,12 @@ def summarize_used_sources_from_dicts(
             used.append(entry)
         elif marker_str and marker_str not in entry["markers"]:
             entry["markers"].append(marker_str)
+    for entry in used:
+        markers = entry["markers"]
+        markers.sort(key=_marker_sort_key)
+        if markers:
+            entry["marker"] = markers[0]
+            first_chunk = marker_chunks.get((entry["source_id"], markers[0]))
+            if first_chunk is not None:
+                entry["chunk_id"] = first_chunk
     return used
