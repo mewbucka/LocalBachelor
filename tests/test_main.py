@@ -117,8 +117,8 @@ def test_schema_state_after_lifespan(client, app):
     """After the TestClient context enters (lifespan runs), the schema
     state is stored on app.state."""
     assert app.state.schema_status == SchemaStatus.OK
-    assert app.state.schema_head == "0006"
-    assert app.state.schema_current == "0006"
+    assert app.state.schema_head == "0007"
+    assert app.state.schema_current == "0007"
 
 
 def test_guard_fails_closed_when_preflight_absent(app):

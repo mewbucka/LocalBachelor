@@ -4,20 +4,24 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
+from pathlib import Path
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.auth import get_current_user
+from app.core.csrf import MAX_UPLOAD_BYTES
 from app.db.session import get_db
 from app.i18n import request_locale, translate
-from app.models import Conversation, Message, Source, User
+from app.models import ChatAttachment, Conversation, Message, Source, User
 from app.providers.chat import ChatProviderError, ReasoningEffort
+from app.providers.common import estimate_tokens_fallback
+from app.repositories.chat_attachments import ChatAttachmentRepository
 from app.repositories.conversations import ConversationRepository, auto_title_from_message
 from app.repositories.messages import MessageRepository, decode_json_field
 from app.repositories.projects import ProjectRepository
@@ -30,11 +34,15 @@ from app.services.chat import (
 )
 from app.services.citations import summarize_used_sources_from_dicts
 from app.services.compaction import CompactionError, compact_conversation
+from app.services.extractors import ExtractionError, parse_document
 from app.services.prompts import VALID_CHAT_MODES
 from app.services.runs import ActiveChatRun, ActiveRunManager, RunAlreadyActiveError
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["chat"])
+
+ALLOWED_ATTACHMENT_EXTENSIONS: frozenset[str] = frozenset({".pdf", ".docx", ".txt", ".md"})
+_UPLOAD_CHUNK_BYTES = 64 * 1024
 
 _CHAT_ERROR_KEYS: dict[str, str] = {
     "not_configured": "chat.error.not_configured",
@@ -63,9 +71,31 @@ class ChatRequestPayload(BaseModel):
     message: str
     mode: str = "sources_only"
     include_notes: bool = False
+    attachment_ids: list[int | str] = Field(default_factory=list)
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     max_tokens: int | None = Field(default=None, ge=1, le=65536)
     reasoning_effort: ReasoningEffort = "auto"
+
+
+def _parse_attachment_ids(raw_ids: Sequence[int | str]) -> list[int]:
+    """Validate and deduplicate ``attachment_ids`` (accepting ints or numeric strings)."""
+    parsed: list[int] = []
+    seen: set[int] = set()
+    for item in raw_ids:
+        if isinstance(item, bool):
+            raise ValueError("Invalid attachment_id")
+        if isinstance(item, int):
+            val = item
+        elif isinstance(item, str) and item.strip().isdigit():
+            val = int(item.strip())
+        else:
+            raise ValueError(f"Invalid attachment_id: {item!r}")
+        if val <= 0:
+            raise ValueError(f"Invalid attachment_id: {item!r}")
+        if val not in seen:
+            seen.add(val)
+            parsed.append(val)
+    return parsed
 
 
 def _require_user(request: Request, user: User | None) -> User:
@@ -93,7 +123,20 @@ def serialize_conversation(conv: Conversation) -> dict[str, object]:
     }
 
 
-def serialize_message(msg: Message) -> dict[str, object]:
+def serialize_attachment(att: ChatAttachment) -> dict[str, object]:
+    return {
+        "id": att.id,
+        "filename": att.filename,
+        "mime_type": att.mime_type,
+        "token_estimate": att.token_estimate,
+        "char_count": len(att.extracted_text),
+    }
+
+
+def serialize_message(
+    msg: Message,
+    attachments: Sequence[ChatAttachment] = (),
+) -> dict[str, object]:
     citations = decode_json_field(msg.citations)
     provenance = decode_json_field(msg.provenance)
     used_sources: list[dict[str, object]] = (
@@ -124,6 +167,7 @@ def serialize_message(msg: Message) -> dict[str, object]:
         "mode": msg.mode,
         "citations": citations if isinstance(citations, list) else [],
         "sources": used_sources,
+        "attachments": [serialize_attachment(a) for a in attachments],
         "provenance": provenance if isinstance(provenance, dict) else None,
         "telemetry": telemetry,
         "created_at": msg.created_at,
@@ -217,12 +261,108 @@ def list_conversation_messages(
     db: Session = Depends(get_db),
     user: User | None = Depends(get_current_user),
 ) -> list[dict[str, object]]:
-    """List chronological messages (with validated citations + mode) in caller's conversation."""
+    """List chronological messages (with validated citations, attachments, and mode)."""
     current = _require_user(request, user)
     if ConversationRepository(db, current.id).get(conversation_id) is None:
         raise HTTPException(404, detail=translate("error.not_found", request_locale(request)))
     msgs = MessageRepository(db, current.id).list_by_conversation(conversation_id)
-    return [serialize_message(m) for m in msgs]
+    att_map = ChatAttachmentRepository(db, current.id).list_by_message_ids([m.id for m in msgs])
+    return [serialize_message(m, att_map.get(m.id, ())) for m in msgs]
+
+
+# -- Direct full-document chat attachments (synchronous, no indexing) --------
+
+
+@router.post("/api/projects/{project_id}/chat-attachments")
+async def upload_chat_attachment(
+    project_id: int,
+    request: Request,
+    file: UploadFile = File(...),  # noqa: B008
+    db: Session = Depends(get_db),
+    user: User | None = Depends(get_current_user),
+) -> JSONResponse:
+    """Extract plain text synchronously for direct chat context (zero indexing/embeddings/jobs)."""
+    current = _require_user(request, user)
+    locale = request_locale(request)
+    if ProjectRepository(db, current.id).get(project_id) is None:
+        raise HTTPException(404, detail=translate("error.not_found", locale))
+
+    raw_name = (file.filename or "").strip()
+    ext = Path(raw_name).suffix.lower()
+    if not raw_name or ext not in ALLOWED_ATTACHMENT_EXTENSIONS:
+        raise HTTPException(
+            422,
+            detail=translate("chat.attachments.error.unsupported_type", locale),
+        )
+
+    max_bytes = int(getattr(request.app.state, "max_upload_bytes", MAX_UPLOAD_BYTES))
+    buf = bytearray()
+    while True:
+        piece = await file.read(_UPLOAD_CHUNK_BYTES)
+        if not piece:
+            break
+        buf.extend(piece)
+        if len(buf) > max_bytes:
+            raise HTTPException(413, detail=translate("sources.error.too_large", locale))
+
+    if not buf:
+        raise HTTPException(422, detail=translate("sources.error.empty_file", locale))
+
+    safe_name = Path(raw_name).name
+    mime_type = (file.content_type or "application/octet-stream").split(";", 1)[0].strip()
+    try:
+        parsed = parse_document(
+            bytes(buf),
+            filename=safe_name,
+            content_type=mime_type,
+        )
+    except ExtractionError:
+        raise HTTPException(
+            422,
+            detail=translate("chat.attachments.error.extract_failed", locale),
+        ) from None
+
+    extracted_text = (parsed.text or "").strip()
+    if not extracted_text:
+        raise HTTPException(
+            422,
+            detail=translate("chat.attachments.error.empty_text", locale),
+        )
+
+    token_estimate = estimate_tokens_fallback(extracted_text)
+    att = ChatAttachmentRepository(db, current.id).create(
+        project_id=project_id,
+        filename=safe_name,
+        mime_type=mime_type or "application/octet-stream",
+        extracted_text=extracted_text,
+        token_estimate=token_estimate,
+    )
+    db.commit()
+    return JSONResponse(status_code=201, content=serialize_attachment(att))
+
+
+@router.delete("/api/chat-attachments/{attachment_id}")
+def delete_chat_attachment(
+    attachment_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User | None = Depends(get_current_user),
+) -> dict[str, object]:
+    """Delete an unsent direct chat attachment owned by the caller."""
+    current = _require_user(request, user)
+    locale = request_locale(request)
+    repo = ChatAttachmentRepository(db, current.id)
+    att = repo.get(attachment_id)
+    if att is None:
+        raise HTTPException(404, detail=translate("error.not_found", locale))
+    if att.message_id is not None:
+        raise HTTPException(
+            409,
+            detail=translate("chat.attachments.error.already_sent", locale),
+        )
+    repo.delete(attachment_id)
+    db.commit()
+    return {"deleted": True, "id": attachment_id}
 
 
 @router.get("/api/conversations/{conversation_id}/context")
@@ -434,6 +574,10 @@ async def chat_sse(
     cleaned_message = body.message.strip()
     if not cleaned_message:
         raise HTTPException(422, detail=translate("chat.error.empty_message", locale))
+    try:
+        normalized_attachment_ids = _parse_attachment_ids(body.attachment_ids)
+    except ValueError:
+        raise HTTPException(422, detail=translate("error.not_found", locale)) from None
 
     session_factory = request.app.state.session_factory
     transport = _provider_transport(request)
@@ -445,13 +589,22 @@ async def chat_sse(
         key = _CHAT_ERROR_KEYS.get(code, "chat.error.provider_failed")
         return translate(key, locale)
 
-    # Short DB transaction: verify ownership, reject duplicate active run (409),
-    # create conversation if new, persist user message, and check auto-compaction.
+    # Short DB transaction: verify ownership, verify attachments, reject duplicate active run (409),
+    # create conversation if new, persist user message, bind attachments, and check auto-compaction.
     should_auto_compact = False
     prep_session: Session = session_factory()
     try:
         if ProjectRepository(prep_session, current.id).get(body.project_id) is None:
             raise HTTPException(404, detail=translate("error.not_found", locale))
+
+        att_repo = ChatAttachmentRepository(prep_session, current.id)
+        try:
+            pending_attachments = att_repo.get_unsent_for_project(
+                normalized_attachment_ids, project_id=body.project_id
+            )
+        except LookupError:
+            raise HTTPException(404, detail=translate("error.not_found", locale)) from None
+        pending_att_tokens = sum(att.token_estimate for att in pending_attachments)
 
         conv_repo = ConversationRepository(prep_session, current.id)
         if body.conversation_id is not None:
@@ -470,6 +623,7 @@ async def chat_sse(
                 mode=body.mode,
                 include_notes=body.include_notes,
                 extra_user_message=cleaned_message,
+                extra_attachments_tokens=pending_att_tokens,
             )
             threshold = int(est.get("auto_compact_threshold_pct", 0))
             if (
@@ -487,6 +641,13 @@ async def chat_sse(
             content=cleaned_message,
             mode=body.mode,
         )
+        if normalized_attachment_ids:
+            att_repo.bind_to_message(
+                normalized_attachment_ids,
+                project_id=body.project_id,
+                conversation_id=conv.id,
+                message_id=user_msg.id,
+            )
         prep_session.commit()
         conv_id = conv.id
         conv_title = conv.title

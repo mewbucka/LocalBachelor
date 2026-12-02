@@ -250,6 +250,25 @@ def format_notes_block(notes: Sequence[tuple[str, str]]) -> str:
     return "\n".join(parts)
 
 
+def format_attachments_block(attachments: Sequence[tuple[str, str]]) -> str:
+    """Format directly attached documents as ``<attached_document>`` XML blocks."""
+    if not attachments:
+        return ""
+    blocks: list[str] = []
+    for filename, text in attachments:
+        safe_name = (
+            filename.strip()
+            .replace("&", "&amp;")
+            .replace('"', "&quot;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+        )
+        blocks.append(
+            f'<attached_document filename="{safe_name}">\n{text.strip()}\n</attached_document>'
+        )
+    return "\n\n".join(blocks)
+
+
 def render_system_prompt(
     template: str,
     *,

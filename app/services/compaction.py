@@ -9,17 +9,19 @@ Never holds an open SQLite transaction while streaming from the chat provider.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 import httpx
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.secrets import SecretsBox
-from app.models import Message
+from app.models import ChatAttachment, Message
 from app.providers.chat import ChatMessage, ChatParams, ChatProvider
+from app.repositories.chat_attachments import ChatAttachmentRepository
 from app.repositories.conversations import ConversationRepository
 from app.repositories.messages import MessageRepository, decode_json_field
+from app.services.prompts import format_attachments_block
 
 #: Number of most-recent raw messages kept uncompacted (2 full user+assistant turns).
 COMPACT_KEEP_RECENT_MESSAGES = 4
@@ -33,7 +35,8 @@ COMPACTION_SYSTEM_PROMPT = (
     "- Write the summary in the SAME language as the conversation.\n"
     "- Preserve ALL cited source markers (e.g. [S1], [S2], [W1]) and their source titles "
     "verbatim whenever they appear.\n"
-    "- Keep exact numbers, dates, names, entities, and constraints without inventing details.\n\n"
+    "- Preserve key facts, filenames, numbers, dates, entities, and constraints from any "
+    "<attached_document> blocks as well as conversation turns without inventing details.\n\n"
     "Organize the summary into these four concise sections:\n"
     "1. Goal & topic\n"
     "2. Key facts, numbers, entities, and cited sources ([S<n>] markers and source titles)\n"
@@ -103,9 +106,18 @@ def can_compact_messages(
     return len(to_compact) > 0
 
 
-def _format_message_for_compaction(msg: Message) -> str:
+def _format_message_for_compaction(
+    msg: Message,
+    attachments: Sequence[ChatAttachment] = (),
+) -> str:
     role_label = "User" if msg.role == "user" else "Assistant"
     lines = [f"{role_label}: {msg.content.strip()}"]
+    if attachments:
+        att_block = format_attachments_block(
+            [(att.filename, att.extracted_text) for att in attachments]
+        )
+        if att_block:
+            lines.append(att_block)
     citations = decode_json_field(msg.citations)
     if isinstance(citations, list):
         source_refs: list[str] = []
@@ -126,12 +138,17 @@ def _format_message_for_compaction(msg: Message) -> str:
 def build_compaction_messages(
     existing_summary: str | None,
     messages_to_compact: Sequence[Message],
+    *,
+    attachments_by_message: Mapping[int, Sequence[ChatAttachment]] | None = None,
 ) -> list[ChatMessage]:
     """Compose the prompt sent to the chat provider to summarize older turns."""
     sections: list[str] = []
     if existing_summary and existing_summary.strip():
         sections.append(f"Existing summary of earlier turns:\n{existing_summary.strip()}")
-    formatted_turns = "\n\n".join(_format_message_for_compaction(m) for m in messages_to_compact)
+    att_map = attachments_by_message or {}
+    formatted_turns = "\n\n".join(
+        _format_message_for_compaction(m, att_map.get(m.id, ())) for m in messages_to_compact
+    )
     sections.append(f"Conversation turns to incorporate into the summary:\n{formatted_turns}")
     sections.append("Produce the updated consolidated summary now.")
     return [
@@ -175,10 +192,17 @@ async def compact_conversation(
             )
         existing_summary = conv.compaction_summary
         new_boundary_id = to_compact[-1].id
+        attachments_by_message = ChatAttachmentRepository(session, owner_id).list_by_message_ids(
+            [m.id for m in to_compact]
+        )
         provider = chat_provider or resolve_user_chat_provider(
             session, owner_id, secrets, transport=transport
         )
-        prompt_messages = build_compaction_messages(existing_summary, to_compact)
+        prompt_messages = build_compaction_messages(
+            existing_summary,
+            to_compact,
+            attachments_by_message=attachments_by_message,
+        )
     finally:
         session.close()
 

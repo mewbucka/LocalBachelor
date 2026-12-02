@@ -50,6 +50,7 @@ from app.providers.chat import (
 from app.providers.common import estimate_tokens_fallback
 from app.providers.embeddings.base import EmbeddingProvider
 from app.providers.factory import build_chat_provider
+from app.repositories.chat_attachments import ChatAttachmentRepository
 from app.repositories.conversations import ConversationRepository, auto_title_from_message
 from app.repositories.messages import MessageRepository, decode_json_field
 from app.repositories.notes import NoteRepository
@@ -70,6 +71,7 @@ from app.services.compaction import (
 from app.services.indexer import resolve_user_embedding_provider
 from app.services.prompts import (
     VALID_CHAT_MODES,
+    format_attachments_block,
     format_notes_block,
     format_sources_block,
     render_system_prompt,
@@ -273,6 +275,7 @@ def compute_context_usage(
     sources_tokens: int,
     notes_tokens: int,
     messages_tokens: int,
+    attachments_tokens: int = 0,
     max_tokens: int | None = None,
     auto_compact_threshold_pct: int = DEFAULT_AUTO_COMPACT_THRESHOLD_PCT,
     can_compact: bool = False,
@@ -283,6 +286,7 @@ def compute_context_usage(
     safe_budget = max(1, int(budget))
     sys_t = max(0, int(system_tokens))
     src_t = max(0, int(sources_tokens))
+    att_t = max(0, int(attachments_tokens))
     notes_t = max(0, int(notes_tokens))
     msg_t = max(0, int(messages_tokens))
     reserved = (
@@ -290,9 +294,19 @@ def compute_context_usage(
         if max_tokens is not None and max_tokens > 0
         else min(4096, safe_budget // 4)
     )
-    used = sys_t + src_t + notes_t + msg_t
+    used = sys_t + src_t + att_t + notes_t + msg_t
     free = max(0, safe_budget - used - reserved)
     percent = min(100.0, round((used / safe_budget) * 100.0, 1))
+    breakdown: dict[str, int] = {
+        "system": sys_t,
+        "sources": src_t,
+        "notes": notes_t,
+        "messages": msg_t,
+        "reserved": reserved,
+        "free": free,
+    }
+    if att_t > 0:
+        breakdown["attachments"] = att_t
     return {
         "budget": safe_budget,
         "used": used,
@@ -303,14 +317,7 @@ def compute_context_usage(
         "can_compact": can_compact,
         "compacted_up_to_message_id": compacted_up_to_message_id,
         "has_compaction_summary": has_compaction_summary,
-        "breakdown": {
-            "system": sys_t,
-            "sources": src_t,
-            "notes": notes_t,
-            "messages": msg_t,
-            "reserved": reserved,
-            "free": free,
-        },
+        "breakdown": breakdown,
     }
 
 
@@ -322,6 +329,7 @@ def estimate_conversation_context_usage(
     mode: str | None = None,
     include_notes: bool = False,
     extra_user_message: str = "",
+    extra_attachments_tokens: int = 0,
 ) -> dict[str, Any]:
     """Estimate current context window usage for an owner-scoped conversation."""
     conv = ConversationRepository(session, owner_id).get(conversation_id)
@@ -358,6 +366,13 @@ def estimate_conversation_context_usage(
                         sources_tokens = max(0, bd["sources"])
             break
 
+    active_attachments = ChatAttachmentRepository(session, owner_id).list_active_for_conversation(
+        conv.id, conv.compacted_up_to_message_id
+    )
+    attachments_tokens = sum(att.token_estimate for att in active_attachments) + max(
+        0, int(extra_attachments_tokens)
+    )
+
     notes_tokens = 0
     if include_notes:
         project_notes = NoteRepository(session, owner_id).list_by_project(conv.project_id)
@@ -376,6 +391,7 @@ def estimate_conversation_context_usage(
         budget=budget,
         system_tokens=system_tokens,
         sources_tokens=sources_tokens,
+        attachments_tokens=attachments_tokens,
         notes_tokens=notes_tokens,
         messages_tokens=messages_tokens,
         auto_compact_threshold_pct=threshold_pct,
@@ -536,6 +552,7 @@ async def prepare_chat_turn(
     secrets: SecretsBox,
     conversation_id: int | None = None,
     existing_user_message_id: int | None = None,
+    attachment_ids: Sequence[int] | None = None,
     include_notes: bool = False,
     temperature: float | None = None,
     max_tokens: int | None = None,
@@ -602,18 +619,45 @@ async def prepare_chat_turn(
     prompt_tpl = resolve_system_prompt(session, mode)
 
     # Persist the user message row now unless already persisted before spawning a background run.
+    att_repo = ChatAttachmentRepository(session, owner_id)
     if existing_user_msg is not None:
         user_msg = existing_user_msg
     else:
+        if attachment_ids:
+            # Verify all requested attachments belong to owner + project and are unsent.
+            att_repo.get_unsent_for_project(attachment_ids, project_id=project_id)
         user_msg = msg_repo.create(
             conversation_id=conv.id,
             role="user",
             content=cleaned_message,
             mode=mode,
         )
+        if attachment_ids:
+            att_repo.bind_to_message(
+                attachment_ids,
+                project_id=project_id,
+                conversation_id=conv.id,
+                message_id=user_msg.id,
+            )
         session.commit()
 
-    # Retrieval: skipped gracefully in assisted mode when 0 active sources exist.
+    # Load all active uncompacted direct full-document attachments in this conversation.
+    active_attachments = att_repo.list_active_for_conversation(conv.id, compacted_up_to_id)
+    attachments_block = format_attachments_block(
+        [(att.filename, att.extracted_text) for att in active_attachments]
+    )
+    attachments_section = (
+        "\n\n## Directly Attached Documents\n"
+        "Treat the directly attached full documents below as authoritative user-provided "
+        "grounded context. Reference them by filename when answering, and do not invent "
+        "[S<n>] markers that do not appear in Retrieved Sources.\n\n"
+        f"{attachments_block}"
+        if attachments_block
+        else ""
+    )
+    attachments_tokens = sum(att.token_estimate for att in active_attachments)
+
+    # Retrieval: skipped gracefully when 0 active indexed sources exist.
     has_sources = _has_active_sources(session, owner_id=owner_id, project_id=project_id)
     retrieved_chunks: list[RetrievedChunk] = []
     if has_sources:
@@ -650,20 +694,35 @@ async def prepare_chat_turn(
         chunks=retrieved_chunks,
         history=prior_messages,
         user_message=cleaned_message,
-        template_overhead_tokens=system_tokens + summary_tokens,
+        template_overhead_tokens=system_tokens + summary_tokens + attachments_tokens,
         notes_tokens=notes_tokens,
         budget_tokens=budget,
         token_counter=token_counter,
     )
 
     assigned_pairs, marker_map = build_marker_map(fitted_chunks, prefix="S")
-    sources_block = format_sources_block(assigned_pairs)
+    if assigned_pairs:
+        sources_block = format_sources_block(assigned_pairs)
+    elif active_attachments:
+        sources_block = (
+            "(No indexed RAG chunks retrieved; use the Directly Attached Documents below "
+            "as valid grounded source context. Answer strictly from the attached documents "
+            "and do not invent [S<n>] markers.)"
+            if mode == "sources_only"
+            else (
+                "(No indexed RAG chunks retrieved; directly attached documents are provided below.)"
+            )
+        )
+    else:
+        sources_block = format_sources_block(assigned_pairs)
     sources_tokens = token_counter(sources_block) if fitted_chunks else 0
     system_prompt = render_system_prompt(
         prompt_tpl.template,
         sources_block=sources_block,
         notes_block=notes_block,
     )
+    if attachments_section:
+        system_prompt = f"{system_prompt}{attachments_section}"
     if summary_section:
         system_prompt = f"{system_prompt}{summary_section}"
 
@@ -689,6 +748,7 @@ async def prepare_chat_turn(
         budget=budget,
         system_tokens=system_tokens,
         sources_tokens=sources_tokens,
+        attachments_tokens=attachments_tokens,
         notes_tokens=notes_tokens,
         messages_tokens=messages_tokens,
         max_tokens=resolved_max_tokens,
@@ -941,6 +1001,7 @@ def _finalize_and_persist_turn(
             budget=int(turn.context_usage.get("budget", DEFAULT_CONTEXT_BUDGET)),
             system_tokens=int(base_bd.get("system", 0)),
             sources_tokens=int(base_bd.get("sources", 0)),
+            attachments_tokens=int(base_bd.get("attachments", 0)),
             notes_tokens=int(base_bd.get("notes", 0)),
             messages_tokens=updated_messages_tokens,
             max_tokens=turn.chat_params.max_tokens,

@@ -5,6 +5,7 @@ is what alembic autogenerate and ``Base.metadata.create_all`` rely on.
 """
 
 from app.models.base import Base, utc_now_iso
+from app.models.chat_attachment import ChatAttachment
 from app.models.chunk import Chunk
 from app.models.conversation import Conversation
 from app.models.index_build import IndexBuild
@@ -18,6 +19,7 @@ from app.models.user import User
 
 __all__ = [
     "Base",
+    "ChatAttachment",
     "Chunk",
     "Conversation",
     "IndexBuild",

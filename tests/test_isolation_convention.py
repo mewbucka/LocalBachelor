@@ -45,6 +45,7 @@ REQUIRED_NEGATIVE_SUITES = {
     "conversations": "tests.test_repositories_conversations",
     "messages": "tests.test_repositories_messages",
     "notes": "tests.test_repositories_notes",
+    "chat_attachments": "tests.test_repositories_chat_attachments",
 }
 
 

@@ -17,6 +17,7 @@ from app.db.session import get_db
 from app.i18n import request_locale, translate
 from app.models import Project, User
 from app.providers.common import detect_reasoning_support, estimate_tokens_fallback
+from app.repositories.chat_attachments import ChatAttachmentRepository
 from app.repositories.conversations import ConversationRepository
 from app.repositories.messages import MessageRepository
 from app.repositories.projects import ProjectRepository
@@ -197,14 +198,14 @@ def project_page(
     elif raw_convs:
         active_conv = raw_convs[0]
 
-    initial_messages = (
-        [
-            serialize_message(m)
-            for m in MessageRepository(db, user.id).list_by_conversation(active_conv.id)
-        ]
-        if active_conv is not None
-        else []
-    )
+    if active_conv is not None:
+        raw_messages = MessageRepository(db, user.id).list_by_conversation(active_conv.id)
+        att_map = ChatAttachmentRepository(db, user.id).list_by_message_ids(
+            [m.id for m in raw_messages]
+        )
+        initial_messages = [serialize_message(m, att_map.get(m.id, ())) for m in raw_messages]
+    else:
+        initial_messages = []
 
     _, chat_model_id = resolve_user_chat_model_info(db, user.id)
     chat_supports_reasoning = detect_reasoning_support(chat_model_id)

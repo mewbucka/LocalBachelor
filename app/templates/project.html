@@ -152,6 +152,7 @@
               <div class="lb-context-segbar" id="lb-context-segbar" aria-hidden="true">
                 <span class="lb-ctx-seg lb-ctx-seg-system" data-seg="system"></span>
                 <span class="lb-ctx-seg lb-ctx-seg-sources" data-seg="sources"></span>
+                <span class="lb-ctx-seg lb-ctx-seg-attachments" data-seg="attachments"></span>
                 <span class="lb-ctx-seg lb-ctx-seg-notes" data-seg="notes"></span>
                 <span class="lb-ctx-seg lb-ctx-seg-messages" data-seg="messages"></span>
                 <span class="lb-ctx-seg lb-ctx-seg-reserved" data-seg="reserved"></span>
@@ -166,6 +167,11 @@
                   <span class="lb-ctx-dot lb-ctx-seg-sources" aria-hidden="true"></span>
                   <span class="lb-ctx-label">{{ _("chat.context.sources") }}</span>
                   <span class="lb-ctx-val" data-val="sources">0</span>
+                </li>
+                <li class="lb-ctx-row" data-key="attachments" id="lb-ctx-row-attachments" hidden>
+                  <span class="lb-ctx-dot lb-ctx-seg-attachments" aria-hidden="true"></span>
+                  <span class="lb-ctx-label">{{ _("chat.context.attachments") }}</span>
+                  <span class="lb-ctx-val" data-val="attachments">0</span>
                 </li>
                 <li class="lb-ctx-row" data-key="notes">
                   <span class="lb-ctx-dot lb-ctx-seg-notes" aria-hidden="true"></span>
@@ -197,7 +203,23 @@
             </div>
           </div>
         </div>
+        <div class="lb-pending-attachments" id="lb-pending-attachments" aria-live="polite" hidden></div>
+        <p class="lb-composer-budget-warning" id="lb-composer-budget-warning" role="alert" hidden>{{ _("chat.attachments.budget_warning") }}</p>
         <div class="lb-chat-input-row">
+          <input type="file"
+                 id="lb-chat-attach-input"
+                 accept=".pdf,.docx,.txt,.md"
+                 multiple
+                 hidden>
+          <button type="button"
+                  class="lb-btn lb-btn-subtle lb-chat-attach-btn"
+                  id="lb-chat-attach-btn"
+                  aria-label="{{ _('chat.attachments.attach_btn') }}"
+                  title="{{ _('chat.attachments.attach_btn') }}">
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none">
+              <path d="M13.5 7.2 7.45 13.25a3.5 3.5 0 0 1-4.95-4.95L8.9 1.9a2.33 2.33 0 0 1 3.3 3.3L6.15 11.25a1.17 1.17 0 0 1-1.65-1.65l5.4-5.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
           <textarea class="lb-chat-textarea"
                     id="lb-chat-input"
                     rows="2"

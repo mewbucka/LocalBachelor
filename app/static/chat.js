@@ -666,6 +666,10 @@
     var inputEl = document.getElementById("lb-chat-input");
     var sendBtn = document.getElementById("lb-chat-send");
     var stopBtn = document.getElementById("lb-chat-stop");
+    var attachBtn = document.getElementById("lb-chat-attach-btn");
+    var attachInput = document.getElementById("lb-chat-attach-input");
+    var pendingAttachmentsEl = document.getElementById("lb-pending-attachments");
+    var budgetWarningEl = document.getElementById("lb-composer-budget-warning");
     var statusEl = document.getElementById("lb-chat-status");
     var sidebarChatListEl = document.getElementById("lb-sidebar-chat-list");
     var sidebarNewChatBtn = document.getElementById("lb-sidebar-new-chat");
@@ -683,6 +687,7 @@
     var ctxPopPctEl = document.getElementById("lb-context-pop-pct");
     var ctxSegbarEl = document.getElementById("lb-context-segbar");
     var ctxBreakdownEl = document.getElementById("lb-context-breakdown");
+    var ctxAttachmentsRowEl = document.getElementById("lb-ctx-row-attachments");
     var ctxCompactBtn = document.getElementById("lb-context-compact-btn");
     var RING_CIRCUMFERENCE = 2 * Math.PI * 7.5;
 
@@ -722,8 +727,19 @@
         : FALLBACK_SYSTEM_TOKENS;
     var draftTokensEstimate = 0;
     var streamingTokensFloat = 0;
+    var pendingAttachments = [];
+    var sendingAttachmentsTokens = 0;
+    var inFlightAttachmentUploads = 0;
     var contextThrottleTimer = null;
     var lastContextRenderTs = 0;
+
+    function pendingAttachmentsTokens() {
+      var total = 0;
+      for (var i = 0; i < pendingAttachments.length; i++) {
+        total += Math.max(0, Number(pendingAttachments[i].token_estimate) || 0);
+      }
+      return total;
+    }
 
     function buildEmptyConversationUsage() {
       var sysT = defaultSystemTokens;
@@ -780,6 +796,10 @@
       var budget = Math.max(1, Number(base.budget) || defaultBudget);
       var sysT = Math.max(0, Number(bd.system) || 0);
       var srcT = Math.max(0, Number(bd.sources) || 0);
+      var attT =
+        Math.max(0, Number(bd.attachments) || 0) +
+        pendingAttachmentsTokens() +
+        Math.max(0, sendingAttachmentsTokens);
       var notesT = Math.max(0, Number(bd.notes) || 0);
       var reserved = Math.max(
         0,
@@ -791,10 +811,13 @@
       );
       var liveDelta = Math.max(0, draftTokensEstimate) + Math.ceil(Math.max(0, streamingTokensFloat));
       var msgT = Math.max(0, Number(bd.messages) || 0) + liveDelta;
-      var used = sysT + srcT + notesT + msgT;
+      var used = sysT + srcT + attT + notesT + msgT;
       var free = Math.max(0, budget - used - reserved);
-      var pct = Math.min(100, Math.max(0, Math.round((used / budget) * 1000) / 10));
+      var rawPct = (used / budget) * 100;
+      var pct = Math.min(100, Math.max(0, Math.round(rawPct * 10) / 10));
       var pctDisplay = pct >= 10 ? Math.round(pct) + "%" : pct.toFixed(1).replace(/\.0$/, "") + "%";
+      var exceedsBudget = used + reserved > budget;
+      var hardOverBudget = used > budget;
 
       if (ctxPctEl) ctxPctEl.textContent = pctDisplay;
       if (ctxRingFill) {
@@ -803,8 +826,11 @@
         ctxRingFill.setAttribute("stroke-dashoffset", offset.toFixed(2));
       }
       if (ctxPillBtn) {
-        ctxPillBtn.classList.toggle("is-warn", pct >= 70 && pct < 90);
-        ctxPillBtn.classList.toggle("is-danger", pct >= 90);
+        ctxPillBtn.classList.toggle("is-warn", !hardOverBudget && (pct >= 70 || exceedsBudget));
+        ctxPillBtn.classList.toggle("is-danger", pct >= 90 || hardOverBudget);
+      }
+      if (budgetWarningEl) {
+        budgetWarningEl.hidden = !exceedsBudget;
       }
       if (ctxPopTokensEl) {
         ctxPopTokensEl.textContent =
@@ -820,12 +846,13 @@
       var effBd = {
         system: sysT,
         sources: srcT,
+        attachments: attT,
         notes: notesT,
         messages: msgT,
         reserved: reserved,
         free: free
       };
-      ["system", "sources", "notes", "messages", "reserved"].forEach(function (segKey) {
+      ["system", "sources", "attachments", "notes", "messages", "reserved"].forEach(function (segKey) {
         var val = Math.max(0, Number(effBd[segKey]) || 0);
         if (ctxSegbarEl) {
           var segEl = ctxSegbarEl.querySelector('[data-seg="' + segKey + '"]');
@@ -836,8 +863,11 @@
         }
       });
 
+      if (ctxAttachmentsRowEl) {
+        ctxAttachmentsRowEl.hidden = attT <= 0;
+      }
       if (ctxBreakdownEl) {
-        ["system", "sources", "notes", "messages", "reserved", "free"].forEach(function (k) {
+        ["system", "sources", "attachments", "notes", "messages", "reserved", "free"].forEach(function (k) {
           var el = ctxBreakdownEl.querySelector('[data-val="' + k + '"]');
           if (el) {
             el.textContent = formatCompactTokens(effBd[k] || 0);
@@ -1122,6 +1152,9 @@
       }
       if (inputEl) {
         inputEl.disabled = isStreaming;
+      }
+      if (attachBtn) {
+        attachBtn.disabled = isStreaming;
       }
       if (typeof window.lbSetStreaming === "function") {
         window.lbSetStreaming(isStreaming);
@@ -1424,6 +1457,31 @@
         }
         reasoningNodes = createReasoningBlock(reasoningText, { thinking: false });
         article.appendChild(reasoningNodes.el);
+      }
+
+      if (msg.role === "user" && Array.isArray(msg.attachments) && msg.attachments.length) {
+        var attWrap = document.createElement("div");
+        attWrap.className = "lb-msg-attachments";
+        msg.attachments.forEach(function (att) {
+          if (!att || !att.filename) return;
+          var chip = document.createElement("span");
+          chip.className = "lb-msg-attachment-chip";
+          var nameEl = document.createElement("strong");
+          nameEl.textContent = att.filename;
+          chip.appendChild(nameEl);
+          if (typeof att.token_estimate === "number" && att.token_estimate > 0) {
+            var metaEl = document.createElement("span");
+            metaEl.textContent =
+              "(~" +
+              formatCompactTokens(att.token_estimate) +
+              " " +
+              window._("chat.context.tokens_unit") +
+              ")";
+            chip.appendChild(metaEl);
+          }
+          attWrap.appendChild(chip);
+        });
+        article.appendChild(attWrap);
       }
 
       var body = document.createElement("div");
@@ -1985,6 +2043,7 @@
               stopThinkingPhase(true);
               cancelContextThrottle();
               streamingTokensFloat = 0;
+              sendingAttachmentsTokens = 0;
               if (markdownDirty) {
                 flushMarkdownRender(true, assistantState.citations);
               }
@@ -2032,6 +2091,7 @@
               cancelMarkdownTimer();
               cancelContextThrottle();
               streamingTokensFloat = 0;
+              sendingAttachmentsTokens = 0;
               assistantNodes.el.remove();
               if (targetConvId) {
                 setConversationGenerating(targetConvId, false);
@@ -2051,6 +2111,7 @@
           cancelMarkdownTimer();
           cancelContextThrottle();
           streamingTokensFloat = 0;
+          sendingAttachmentsTokens = 0;
           assistantNodes.el.remove();
           renderEffectiveContextUsage();
           setStatus(window._("chat.error.provider_failed"), "error");
@@ -2064,6 +2125,7 @@
         if (streamToken === streamGenerationToken) {
           cancelContextThrottle();
           streamingTokensFloat = 0;
+          sendingAttachmentsTokens = 0;
           activeStreamAbort = null;
           setStreamingState(false);
           renderEffectiveContextUsage();
@@ -2127,19 +2189,181 @@
       }
     }
 
+    function renderPendingAttachments() {
+      if (!pendingAttachmentsEl) return;
+      pendingAttachmentsEl.textContent = "";
+      if (!pendingAttachments.length) {
+        pendingAttachmentsEl.hidden = true;
+        return;
+      }
+      pendingAttachmentsEl.hidden = false;
+      pendingAttachments.forEach(function (att) {
+        var chip = document.createElement("span");
+        chip.className = "lb-attachment-chip";
+        chip.dataset.attachmentId = String(att.id);
+
+        var nameEl = document.createElement("span");
+        nameEl.className = "lb-attachment-chip-name";
+        nameEl.textContent = att.filename;
+        nameEl.title = att.filename;
+        chip.appendChild(nameEl);
+
+        var metaEl = document.createElement("span");
+        metaEl.className = "lb-attachment-chip-meta";
+        metaEl.textContent =
+          "(~" +
+          formatCompactTokens(att.token_estimate) +
+          " " +
+          window._("chat.context.tokens_unit") +
+          ")";
+        chip.appendChild(metaEl);
+
+        var removeBtn = document.createElement("button");
+        removeBtn.type = "button";
+        removeBtn.className = "lb-attachment-chip-remove";
+        removeBtn.setAttribute("aria-label", window._("chat.attachments.remove"));
+        removeBtn.title = window._("chat.attachments.remove");
+        removeBtn.textContent = window._("ui.close_symbol");
+        removeBtn.addEventListener("click", function () {
+          removePendingAttachment(att.id);
+        });
+        chip.appendChild(removeBtn);
+
+        pendingAttachmentsEl.appendChild(chip);
+      });
+    }
+
+    function removePendingAttachment(attachmentId) {
+      var targetId = Number(attachmentId);
+      pendingAttachments = pendingAttachments.filter(function (a) {
+        return Number(a.id) !== targetId;
+      });
+      renderPendingAttachments();
+      renderEffectiveContextUsage();
+      fetch("/api/chat-attachments/" + encodeURIComponent(targetId), {
+        method: "DELETE",
+        headers: { "X-CSRF-Token": window._csrfToken() }
+      }).catch(function () {});
+    }
+
+    async function uploadAttachmentFile(file) {
+      if (!file || isStreaming) return;
+      inFlightAttachmentUploads += 1;
+      setStatus(window._("chat.attachments.uploading"), "");
+      var formData = new FormData();
+      formData.append("file", file, file.name);
+      try {
+        var res = await fetch(
+          "/api/projects/" + encodeURIComponent(projectId) + "/chat-attachments",
+          {
+            method: "POST",
+            headers: { "X-CSRF-Token": window._csrfToken() },
+            body: formData
+          }
+        );
+        var data = await res.json().catch(function () {
+          return {};
+        });
+        if (!res.ok || !data || !data.id) {
+          setStatus(
+            (data && data.detail) || window._("chat.attachments.error.upload"),
+            "error"
+          );
+          return;
+        }
+        pendingAttachments.push({
+          id: Number(data.id),
+          filename: data.filename || file.name,
+          token_estimate: Number(data.token_estimate) || 0,
+          char_count: Number(data.char_count) || 0
+        });
+        renderPendingAttachments();
+        renderEffectiveContextUsage();
+        if (inFlightAttachmentUploads <= 1) {
+          setStatus("", "");
+        }
+      } catch (_err) {
+        setStatus(window._("chat.attachments.error.upload"), "error");
+      } finally {
+        inFlightAttachmentUploads = Math.max(0, inFlightAttachmentUploads - 1);
+      }
+    }
+
+    function uploadAttachmentFiles(fileList) {
+      if (!fileList || !fileList.length) return;
+      for (var i = 0; i < fileList.length; i++) {
+        uploadAttachmentFile(fileList[i]);
+      }
+    }
+
+    if (attachBtn && attachInput) {
+      attachBtn.addEventListener("click", function () {
+        if (isStreaming) return;
+        attachInput.click();
+      });
+      attachInput.addEventListener("change", function () {
+        if (attachInput.files && attachInput.files.length) {
+          uploadAttachmentFiles(attachInput.files);
+          attachInput.value = "";
+        }
+      });
+    }
+
+    if (formEl) {
+      var dragDepth = 0;
+      formEl.addEventListener("dragenter", function (ev) {
+        if (isStreaming) return;
+        ev.preventDefault();
+        dragDepth += 1;
+        formEl.classList.add("is-drag-over");
+      });
+      formEl.addEventListener("dragover", function (ev) {
+        if (isStreaming) return;
+        ev.preventDefault();
+      });
+      formEl.addEventListener("dragleave", function (ev) {
+        ev.preventDefault();
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0) {
+          formEl.classList.remove("is-drag-over");
+        }
+      });
+      formEl.addEventListener("drop", function (ev) {
+        ev.preventDefault();
+        dragDepth = 0;
+        formEl.classList.remove("is-drag-over");
+        if (isStreaming) return;
+        if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length) {
+          uploadAttachmentFiles(ev.dataTransfer.files);
+        }
+      });
+    }
+
     async function sendChatMessage(text) {
       if (isStreaming || !text.trim()) return;
       var myToken = ++streamGenerationToken;
       activeStreamAbort = typeof AbortController === "function" ? new AbortController() : null;
       isAutoScrollPinned = true;
       draftTokensEstimate = 0;
+      var sentAttachments = pendingAttachments.slice();
+      var attachmentIds = sentAttachments.map(function (a) {
+        return a.id;
+      });
+      sendingAttachmentsTokens = pendingAttachmentsTokens();
+      pendingAttachments = [];
+      renderPendingAttachments();
       streamingTokensFloat = estimateTokensFloat(text) + 8;
       setStreamingState(true);
       renderEffectiveContextUsage();
       setStatus("", "");
 
       if (emptyEl) emptyEl.hidden = true;
-      var userMsg = { role: "user", content: text, mode: activeMode };
+      var userMsg = {
+        role: "user",
+        content: text,
+        mode: activeMode,
+        attachments: sentAttachments
+      };
       var userNodes = createMessageElement(userMsg, { provisional: false, animate: true });
       threadEl.appendChild(userNodes.el);
 
@@ -2167,6 +2391,7 @@
           message: text,
           mode: activeMode,
           include_notes: Boolean(notesToggleEl && notesToggleEl.checked),
+          attachment_ids: attachmentIds,
           reasoning_effort: reasoningEffort
         };
         var fetchOpts = {
@@ -2189,6 +2414,11 @@
           if (res.status === 409) {
             userNodes.el.remove();
           }
+          if (sentAttachments.length) {
+            pendingAttachments = sentAttachments.concat(pendingAttachments);
+            renderPendingAttachments();
+          }
+          sendingAttachmentsTokens = 0;
           streamingTokensFloat = 0;
           renderEffectiveContextUsage();
           setStatus(errData.detail || window._("chat.error.provider_failed"), "error");
@@ -2207,6 +2437,11 @@
         if (err && err.name === "AbortError") return;
         if (myToken === streamGenerationToken) {
           assistantNodes.el.remove();
+          if (sentAttachments.length) {
+            pendingAttachments = sentAttachments.concat(pendingAttachments);
+            renderPendingAttachments();
+          }
+          sendingAttachmentsTokens = 0;
           streamingTokensFloat = 0;
           renderEffectiveContextUsage();
           setStatus(window._("chat.error.provider_failed"), "error");
